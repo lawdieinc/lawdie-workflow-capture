@@ -50,6 +50,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   shortcutName: Lawdie Workflow Capture
 linux:
+  executableName: lawdie-workflow-capture
   artifactName: "Lawdie-Workflow-Capture-linux.${ext}"
   target: [AppImage]
   icon: build/icon.png
