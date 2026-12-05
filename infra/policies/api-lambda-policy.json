@@ -1,0 +1,55 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:us-east-2:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/lawdie-workflow-recordings-api:*"
+    },
+    {
+      "Sid": "SsmConfigRead",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParametersByPath",
+        "ssm:GetParameter"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-2:${AWS_ACCOUNT_ID}:parameter/workflow-recorder/prod/backend",
+        "arn:aws:ssm:us-east-2:${AWS_ACCOUNT_ID}:parameter/workflow-recorder/prod/backend/*"
+      ]
+    },
+    {
+      "Sid": "AssumeAbacAppRole",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession"
+      ],
+      "Resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/lawdie-workflow-recordings-app"
+    },
+    {
+      "Sid": "DesktopAuthPartitionAccess",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem"
+      ],
+      "Resource": "arn:aws:dynamodb:us-east-2:${AWS_ACCOUNT_ID}:table/lawdie-workflow-recordings",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "dynamodb:LeadingKeys": [
+            "AUTH_CODE",
+            "DESKTOP_SESSION"
+          ]
+        }
+      }
+    }
+  ]
+}

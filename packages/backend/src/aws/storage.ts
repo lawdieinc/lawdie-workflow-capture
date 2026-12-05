@@ -117,15 +117,20 @@ function workflowSk(workflowId: string): string {
 export class AwsStorageRepository implements StorageRepository {
   constructor(
     private readonly config: BackendConfig,
-    private readonly abac: StsAbacClientFactory
+    private readonly abac: StsAbacClientFactory,
+    private readonly roleMode: "dual" | "app" | "worker" = "dual"
   ) {}
 
   private async appClients(tenantId: string, userId: string) {
-    return this.abac.getScopedClients(this.config.appRoleArn, tenantId, userId);
+    const roleArn =
+      this.roleMode === "worker" ? this.config.workerRoleArn : this.config.appRoleArn;
+    return this.abac.getScopedClients(roleArn, tenantId, userId);
   }
 
   private async workerClients(tenantId: string, userId: string) {
-    return this.abac.getScopedClients(this.config.workerRoleArn, tenantId, userId);
+    const roleArn =
+      this.roleMode === "app" ? this.config.appRoleArn : this.config.workerRoleArn;
+    return this.abac.getScopedClients(roleArn, tenantId, userId);
   }
 
   private assertPrefixOwnership(key: string, expectedPrefix: "raw" | "processed", tenantId: string, userId: string) {

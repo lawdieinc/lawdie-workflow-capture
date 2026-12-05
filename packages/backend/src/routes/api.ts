@@ -17,9 +17,12 @@ import {
 } from "@lawdie/shared";
 import { createAuthMiddleware, type AuthenticatedRequest } from "../auth/middleware.js";
 import type { FrameJobPayload, StorageRepository } from "../aws/storage.js";
+import type { ClerkDirectoryVerifier } from "../auth/clerkVerifier.js";
+import { LiveClerkDirectoryVerifier, StaticClerkDirectoryVerifier } from "../auth/clerkVerifier.js";
+import { InMemoryDesktopAuthStore, type DesktopAuthStore } from "../auth/desktopAuthStore.js";
 import type { BackendConfig } from "../config.js";
 import type { WorkflowDetector } from "../pipeline/stage2Detector.js";
-import { processFrameJob } from "../pipeline/stage3Pipeline.js";
+import { registerDesktopAuthRoutes } from "./desktopAuthRoutes.js";
 
 function requireAuth(req: AuthenticatedRequest, res: Response) {
   if (!req.auth) {
@@ -29,10 +32,20 @@ function requireAuth(req: AuthenticatedRequest, res: Response) {
   return req.auth;
 }
 
+export type InlineFrameProcessor = (
+  storage: StorageRepository,
+  detector: WorkflowDetector,
+  payload: FrameJobPayload,
+  budgets?: SessionBudgetConfig
+) => Promise<unknown>;
+
 export interface CreateAppOptions {
   config: BackendConfig;
   storage: StorageRepository;
-  detector: WorkflowDetector;
+  detector?: WorkflowDetector;
+  processInlineFrame?: InlineFrameProcessor;
+  desktopAuthStore?: DesktopAuthStore;
+  clerkVerifier?: ClerkDirectoryVerifier;
   budgets?: SessionBudgetConfig;
 }
 
@@ -40,6 +53,11 @@ export function createApp({
   config,
   storage,
   detector,
+  processInlineFrame,
+  desktopAuthStore = new InMemoryDesktopAuthStore(),
+  clerkVerifier = config.authMode === "clerk"
+    ? new LiveClerkDirectoryVerifier(config.clerkSecretKey)
+    : new StaticClerkDirectoryVerifier(),
   budgets = DEFAULT_SESSION_BUDGETS,
 }: CreateAppOptions): Express {
   const app = express();
@@ -82,6 +100,13 @@ export function createApp({
   }
 
   app.use(express.json({ limit: "1mb" }));
+
+  registerDesktopAuthRoutes({
+    app,
+    config,
+    desktopAuthStore,
+    clerkVerifier,
+  });
 
   app.post("/api/sessions", authMiddleware, async (req: AuthenticatedRequest, res) => {
     try {
@@ -218,8 +243,12 @@ export function createApp({
           activeWindowTitle: parsed.data.activeWindowTitle,
         };
 
-        if (config.storageMode === "memory" || process.env.INLINE_PIPELINE === "1") {
-          const outcome = await processFrameJob(storage, detector, payload, budgets);
+        if (
+          (config.storageMode === "memory" || process.env.INLINE_PIPELINE === "1") &&
+          processInlineFrame &&
+          detector
+        ) {
+          const outcome = await processInlineFrame(storage, detector, payload, budgets);
           res.json({ mode: "inline", outcome });
           return;
         }

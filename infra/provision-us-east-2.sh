@@ -127,7 +127,7 @@ DLQ_ARN="$(aws sqs get-queue-attributes \
   --query 'Attributes.QueueArn' --output text)"
 
 REDRIVE_POLICY="{\"deadLetterTargetArn\":\"${DLQ_ARN}\",\"maxReceiveCount\":\"3\"}"
-JOBS_ATTRS="$(python3 -c 'import json,sys; print(json.dumps({"VisibilityTimeout":"120","SqsManagedSseEnabled":"true","RedrivePolicy":sys.argv[1]}))' "${REDRIVE_POLICY}")"
+JOBS_ATTRS="$(python3 -c 'import json,sys; print(json.dumps({"VisibilityTimeout":"180","SqsManagedSseEnabled":"true","RedrivePolicy":sys.argv[1]}))' "${REDRIVE_POLICY}")"
 
 JOBS_URL="$(aws sqs create-queue \
   --queue-name "${QUEUE_NAME}" \

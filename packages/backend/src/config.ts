@@ -21,6 +21,9 @@ export interface BackendConfig {
   vertexModel: string;
   googleCredentialsJson: string;
   clerkSecretKey: string;
+  clerkPublishableKey: string;
+  desktopTokenSigningSecret: string;
+  publicBaseUrl: string;
   ssmPrefix: string;
   corsOrigins: string[];
 }
@@ -52,6 +55,9 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Backend
     vertexModel: env.VERTEX_MODEL ?? "gemini-2.5-flash",
     googleCredentialsJson: env.GOOGLE_CREDENTIALS_JSON ?? "",
     clerkSecretKey: env.CLERK_SECRET_KEY ?? "",
+    clerkPublishableKey: env.CLERK_PUBLISHABLE_KEY ?? "",
+    desktopTokenSigningSecret: env.DESKTOP_TOKEN_SIGNING_SECRET ?? "",
+    publicBaseUrl: env.PUBLIC_BASE_URL ?? "https://workflow.lawdie.ai",
     ssmPrefix: env.SSM_PREFIX ?? "/workflow-recorder/prod/backend",
     corsOrigins: (env.CORS_ORIGINS ?? "http://localhost:5173,app://-").split(",").map((s) => s.trim()),
   };
@@ -98,5 +104,9 @@ export async function hydrateConfigFromSsm(base: BackendConfig): Promise<Backend
     vertexModel: map.get("VERTEX_MODEL") ?? base.vertexModel,
     googleCredentialsJson: map.get("GOOGLE_CREDENTIALS_JSON") ?? base.googleCredentialsJson,
     clerkSecretKey: map.get("CLERK_SECRET_KEY") ?? base.clerkSecretKey,
+    clerkPublishableKey: map.get("CLERK_PUBLISHABLE_KEY") ?? base.clerkPublishableKey,
+    desktopTokenSigningSecret:
+      map.get("DESKTOP_TOKEN_SIGNING_SECRET") ?? base.desktopTokenSigningSecret,
+    publicBaseUrl: map.get("PUBLIC_BASE_URL") ?? base.publicBaseUrl,
   };
 }

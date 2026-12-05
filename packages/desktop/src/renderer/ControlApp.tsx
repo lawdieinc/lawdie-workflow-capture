@@ -35,6 +35,8 @@ export const ControlApp: React.FC = () => {
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
   const [statusNote, setStatusNote] = useState<string>("Ready");
+  const [signingIn, setSigningIn] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string>("");
 
   const configRef = useRef<DesktopConfig | null>(null);
   configRef.current = config;
@@ -56,13 +58,31 @@ export const ControlApp: React.FC = () => {
     if (!cfg) {
       throw new Error("Configuration not loaded yet");
     }
-    const url = `${cfg.apiBaseUrl.replace(/\/$/, "")}${path}`;
-    const headers = new Headers(init.headers);
-    headers.set("Authorization", `Bearer ${cfg.authToken}`);
-    if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
+
+    const requestWithToken = async (forceRefresh: boolean) => {
+      const tokenRes = await window.workflowRecorder.getAccessToken(forceRefresh);
+      if (!tokenRes.token) {
+        setConfig((prev) => (prev ? { ...prev, signedIn: false, user: null } : prev));
+        throw new Error("Session expired — please sign in again");
+      }
+      const url = `${cfg.apiBaseUrl.replace(/\/$/, "")}${path}`;
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${tokenRes.token}`);
+      if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
+        headers.set("Content-Type", "application/json");
+      }
+      return fetch(url, { ...init, headers });
+    };
+
+    let res = await requestWithToken(false);
+    if (res.status === 401) {
+      res = await requestWithToken(true);
     }
-    const res = await fetch(url, { ...init, headers });
+    if (res.status === 401) {
+      setConfig((prev) => (prev ? { ...prev, signedIn: false, user: null } : prev));
+      setStatusNote("Session expired — please sign in again");
+      throw new Error("Session expired — please sign in again");
+    }
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`HTTP ${res.status}: ${text}`);
@@ -83,7 +103,11 @@ export const ControlApp: React.FC = () => {
 
       const headers: Record<string, string> = { "Content-Type": contentType };
       if (isLocalRelative) {
-        headers.Authorization = `Bearer ${cfg.authToken}`;
+        const tokenRes = await window.workflowRecorder.getAccessToken(false);
+        if (!tokenRes.token) {
+          throw new Error("Session expired — please sign in again");
+        }
+        headers.Authorization = `Bearer ${tokenRes.token}`;
       }
       const res = await fetch(targetUrl, {
         method: "PUT",
@@ -98,7 +122,7 @@ export const ControlApp: React.FC = () => {
   );
 
   const fetchWorkflows = useCallback(async () => {
-    if (!configRef.current) return;
+    if (!configRef.current?.signedIn) return;
     try {
       const data = (await apiFetch("/api/workflows")) as { workflows: WorkflowRecord[] };
       setWorkflows(data.workflows ?? []);
@@ -204,7 +228,20 @@ export const ControlApp: React.FC = () => {
     void window.workflowRecorder.getConfig().then((cfg) => {
       configRef.current = cfg;
       setConfig(cfg);
-      void fetchWorkflows();
+      if (cfg.signedIn) {
+        void fetchWorkflows();
+      }
+    });
+    const unsubAuth = window.workflowRecorder.onAuthChanged((status) => {
+      configRef.current = status;
+      setConfig(status);
+      if (status.signedIn) {
+        setAuthError("");
+        setStatusNote("Ready");
+        void fetchWorkflows();
+      } else {
+        setWorkflows([]);
+      }
     });
     refreshPermission();
     window.addEventListener("focus", refreshPermission);
@@ -217,6 +254,7 @@ export const ControlApp: React.FC = () => {
     });
     return () => {
       window.removeEventListener("focus", refreshPermission);
+      unsubAuth();
       unsubSub();
       unsubSkip();
       stopMediaAndTimers();
@@ -421,6 +459,27 @@ export const ControlApp: React.FC = () => {
     void window.workflowRecorder.openScreenSettings();
   }, []);
 
+  const handleSignIn = useCallback(async () => {
+    try {
+      setAuthError("");
+      setSigningIn(true);
+      await window.workflowRecorder.signIn();
+      setStatusNote("Ready");
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Sign-in failed");
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    if (isRecording) {
+      stopRecording();
+    }
+    await window.workflowRecorder.signOut();
+    setStatusNote("Signed out");
+  }, [isRecording, stopRecording]);
+
   return (
     <div className="compact-shell">
       <header className="compact-header">
@@ -440,108 +499,146 @@ export const ControlApp: React.FC = () => {
       </header>
 
       <div className="compact-body">
-        <div className="segmented" role="tablist">
-          <button
-            type="button"
-            className={tab === "record" ? "active" : ""}
-            onClick={() => setTab("record")}
-          >
-            Record
-          </button>
-          <button
-            type="button"
-            className={tab === "workflows" ? "active" : ""}
-            onClick={() => setTab("workflows")}
-          >
-            Workflows{workflows.length > 0 ? ` (${workflows.length})` : ""}
-          </button>
-        </div>
-
-        {tab === "record" ? (
-          <>
-            {needsScreenPermission && (
-              <div className="banner danger">
-                <span>Screen Recording permission is required.</span>
-                <button type="button" className="quiet banner-btn" onClick={openScreenSettings}>
-                  Open Settings
-                </button>
-              </div>
-            )}
-
-            <section className="panel">
-              <div className="row between">
-                <div>
-                  <div className="strong">Full-screen capture</div>
-                  <div className="small muted">{statusNote}</div>
-                </div>
-                {isRecording && (
-                  <span className="mono timer-readout">{formatDuration(elapsedSec)}</span>
-                )}
-              </div>
-
-              {!isRecording ? (
-                <button
-                  type="button"
-                  className="primary full"
-                  disabled={!config}
-                  onClick={startRecording}
-                >
-                  Start Recording
-                </button>
-              ) : (
-                <button type="button" className="primary stop full" onClick={stopRecording}>
-                  Stop Recording
-                </button>
-              )}
-
-              <div className="setting">
-                <div>
-                  <div className="strong small">Privacy pause</div>
-                  <div className="tiny muted">Hold frame analysis without stopping</div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Toggle privacy pause"
-                  className={`toggle ${privacyPaused ? "on" : ""}`}
-                  onClick={() => setPrivacyPaused((v) => !v)}
-                >
-                  <span />
-                </button>
-              </div>
-            </section>
-          </>
+        {!config ? (
+          <section className="panel">
+            <div className="small muted">Loading…</div>
+          </section>
+        ) : !config.signedIn ? (
+          <section className="panel signin-panel">
+            <div>
+              <div className="strong">Sign in required</div>
+              <div className="small muted">Connect your Lawdie workspace to start capturing.</div>
+            </div>
+            {authError && <div className="banner danger">{authError}</div>}
+            <button
+              type="button"
+              className="primary full"
+              disabled={signingIn}
+              onClick={() => void handleSignIn()}
+            >
+              {signingIn ? "Waiting for browser sign-in…" : "Sign in with Lawdie"}
+            </button>
+          </section>
         ) : (
-          <section className="panel workflows-panel">
-            {workflows.length === 0 ? (
-              <div className="empty">
-                <div className="strong">No workflows captured yet</div>
-                <p className="small muted">
-                  Start a recording and answer the brief prompt when a workflow is detected.
-                </p>
-              </div>
-            ) : (
-              <div className="workflow-list">
-                {workflows.map((wf) => (
-                  <div key={wf.workflowId} className="workflow-row">
-                    <div className="row between">
-                      <span className="strong">{wf.title}</span>
-                      <span className="tiny muted">{wf.qaPairs.length} answers</span>
+          <>
+            <div className="segmented" role="tablist">
+              <button
+                type="button"
+                className={tab === "record" ? "active" : ""}
+                onClick={() => setTab("record")}
+              >
+                Record
+              </button>
+              <button
+                type="button"
+                className={tab === "workflows" ? "active" : ""}
+                onClick={() => setTab("workflows")}
+              >
+                Workflows{workflows.length > 0 ? ` (${workflows.length})` : ""}
+              </button>
+            </div>
+
+            {tab === "record" ? (
+              <>
+                {needsScreenPermission && (
+                  <div className="banner danger">
+                    <span>Screen Recording permission is required.</span>
+                    <button type="button" className="quiet banner-btn" onClick={openScreenSettings}>
+                      Open Settings
+                    </button>
+                  </div>
+                )}
+
+                <section className="panel">
+                  <div className="row between">
+                    <div>
+                      <div className="strong">Full-screen capture</div>
+                      <div className="small muted">{statusNote}</div>
                     </div>
-                    {wf.qaPairs.length > 0 && (
-                      <div className="qa-list">
-                        {wf.qaPairs.map((qa) => (
-                          <div key={qa.questionId} className="tiny">
-                            <span className="muted">{qa.prompt}: </span>
-                            <span>{qa.answer}</span>
-                          </div>
-                        ))}
-                      </div>
+                    {isRecording && (
+                      <span className="mono timer-readout">{formatDuration(elapsedSec)}</span>
                     )}
                   </div>
-                ))}
-              </div>
+
+                  {!isRecording ? (
+                    <button
+                      type="button"
+                      className="primary full"
+                      disabled={!config.signedIn}
+                      onClick={startRecording}
+                    >
+                      Start Recording
+                    </button>
+                  ) : (
+                    <button type="button" className="primary stop full" onClick={stopRecording}>
+                      Stop Recording
+                    </button>
+                  )}
+
+                  <div className="setting">
+                    <div>
+                      <div className="strong small">Privacy pause</div>
+                      <div className="tiny muted">Hold frame analysis without stopping</div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Toggle privacy pause"
+                      className={`toggle ${privacyPaused ? "on" : ""}`}
+                      onClick={() => setPrivacyPaused((v) => !v)}
+                    >
+                      <span />
+                    </button>
+                  </div>
+                </section>
+              </>
+            ) : (
+              <section className="panel workflows-panel">
+                {workflows.length === 0 ? (
+                  <div className="empty">
+                    <div className="strong">No workflows captured yet</div>
+                    <p className="small muted">
+                      Start a recording and answer the brief prompt when a workflow is detected.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="workflow-list">
+                    {workflows.map((wf) => (
+                      <div key={wf.workflowId} className="workflow-row">
+                        <div className="row between">
+                          <span className="strong">{wf.title}</span>
+                          <span className="tiny muted">{wf.qaPairs.length} answers</span>
+                        </div>
+                        {wf.qaPairs.length > 0 && (
+                          <div className="qa-list">
+                            {wf.qaPairs.map((qa) => (
+                              <div key={qa.questionId} className="tiny">
+                                <span className="muted">{qa.prompt}: </span>
+                                <span>{qa.answer}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             )}
-          </section>
+
+            <div className="account-strip">
+              <div className="account-info">
+                <span className="tiny strong">{config.user?.orgName ?? "Lawdie"}</span>
+                {config.user?.email && <span className="tiny muted">{config.user.email}</span>}
+              </div>
+              <button
+                type="button"
+                className="quiet account-btn"
+                onClick={() => void handleSignOut()}
+              >
+                Sign out
+              </button>
+            </div>
+          </>
         )}
       </div>
     </div>

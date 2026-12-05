@@ -13,6 +13,7 @@ import {
   InMemoryStorageRepository,
   loadConfigFromEnv,
   MockWorkflowDetector,
+  processFrameJob,
 } from "@lawdie/backend";
 
 interface DispatchResponse {
@@ -100,6 +101,7 @@ describe("Tenant Isolation & End-to-End API Flow", () => {
       config,
       storage,
       detector,
+      processInlineFrame: processFrameJob,
       budgets: {
         ...DEFAULT_SESSION_BUDGETS,
         minSecondsBeforeFirstInterview: 0,

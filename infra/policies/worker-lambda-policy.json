@@ -1,0 +1,47 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:us-east-2:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/lawdie-workflow-recordings-worker:*"
+    },
+    {
+      "Sid": "SqsWorkerPoll",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ChangeMessageVisibility"
+      ],
+      "Resource": "arn:aws:sqs:us-east-2:${AWS_ACCOUNT_ID}:lawdie-workflow-recordings-jobs"
+    },
+    {
+      "Sid": "SsmConfigRead",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParametersByPath",
+        "ssm:GetParameter"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-2:${AWS_ACCOUNT_ID}:parameter/workflow-recorder/prod/backend",
+        "arn:aws:ssm:us-east-2:${AWS_ACCOUNT_ID}:parameter/workflow-recorder/prod/backend/*"
+      ]
+    },
+    {
+      "Sid": "AssumeAbacWorkerRole",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession"
+      ],
+      "Resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/lawdie-workflow-recordings-worker"
+    }
+  ]
+}

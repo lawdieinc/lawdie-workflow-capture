@@ -2,11 +2,12 @@ import { verifyToken } from "@clerk/backend";
 import { assertSafeId } from "@lawdie/shared";
 import type { NextFunction, Request, Response } from "express";
 import type { BackendConfig } from "../config.js";
+import { isDesktopAccessJwtCandidate, verifyDesktopAccessToken } from "./desktopTokens.js";
 
 export interface AuthenticatedContext {
   tenantId: string;
   userId: string;
-  authProvider: "clerk" | "dev";
+  authProvider: "clerk" | "desktop" | "dev";
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -27,24 +28,71 @@ export function parseDevBearerToken(token: string): AuthenticatedContext {
   return { tenantId, userId, authProvider: "dev" };
 }
 
+function extractBearerToken(req: Request): string {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    throw new Error("Missing Bearer authorization token");
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  if (!token) {
+    throw new Error("Empty Bearer token");
+  }
+  return token;
+}
+
+async function verifyClerkJwt(
+  token: string,
+  clerkSecretKey: string
+): Promise<{ context?: AuthenticatedContext; errorStatus?: number; errorMessage?: string }> {
+  if (!clerkSecretKey) {
+    return { errorStatus: 500, errorMessage: "CLERK_SECRET_KEY is not configured" };
+  }
+
+  const verified = await verifyToken(token, {
+    secretKey: clerkSecretKey,
+  });
+
+  const rawUserId = verified.sub;
+  const rawTenantId =
+    (typeof verified.org_id === "string" && verified.org_id) ||
+    (typeof (verified as Record<string, unknown>).tenant_id === "string" &&
+      ((verified as Record<string, unknown>).tenant_id as string)) ||
+    "";
+
+  if (!rawUserId || !rawTenantId) {
+    return {
+      errorStatus: 403,
+      errorMessage: "JWT missing required tenant (org_id) or user (sub) claim",
+    };
+  }
+
+  return {
+    context: {
+      tenantId: assertSafeId(rawTenantId, "tenantId"),
+      userId: assertSafeId(rawUserId, "userId"),
+      authProvider: "clerk",
+    },
+  };
+}
+
 export function createAuthMiddleware(config: BackendConfig) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        res.status(401).json({ error: "Missing Bearer authorization token" });
-        return;
-      }
-
-      const token = authHeader.slice("Bearer ".length).trim();
-      if (!token) {
-        res.status(401).json({ error: "Empty Bearer token" });
-        return;
-      }
+      const token = extractBearerToken(req);
 
       if (config.authMode === "dev") {
         if (config.nodeEnv === "production") {
           res.status(500).json({ error: "Dev auth mode is disallowed in production" });
+          return;
+        }
+        if (config.desktopTokenSigningSecret && isDesktopAccessJwtCandidate(token)) {
+          const claims = verifyDesktopAccessToken(token, config.desktopTokenSigningSecret);
+          req.auth = {
+            tenantId: assertSafeId(claims.org_id, "tenantId"),
+            userId: assertSafeId(claims.sub, "userId"),
+            authProvider: "desktop",
+          };
+          next();
           return;
         }
         req.auth = parseDevBearerToken(token);
@@ -52,36 +100,73 @@ export function createAuthMiddleware(config: BackendConfig) {
         return;
       }
 
-      if (!config.clerkSecretKey) {
-        res.status(500).json({ error: "CLERK_SECRET_KEY is not configured" });
+      if (config.desktopTokenSigningSecret && isDesktopAccessJwtCandidate(token)) {
+        const claims = verifyDesktopAccessToken(token, config.desktopTokenSigningSecret);
+        req.auth = {
+          tenantId: assertSafeId(claims.org_id, "tenantId"),
+          userId: assertSafeId(claims.sub, "userId"),
+          authProvider: "desktop",
+        };
+        next();
         return;
       }
 
-      const verified = await verifyToken(token, {
-        secretKey: config.clerkSecretKey,
-      });
-
-      const rawUserId = verified.sub;
-      const rawTenantId =
-        (typeof verified.org_id === "string" && verified.org_id) ||
-        (typeof (verified as Record<string, unknown>).tenant_id === "string" &&
-          ((verified as Record<string, unknown>).tenant_id as string)) ||
-        "";
-
-      if (!rawUserId || !rawTenantId) {
-        res.status(403).json({ error: "JWT missing required tenant (org_id) or user (sub) claim" });
+      const clerkResult = await verifyClerkJwt(token, config.clerkSecretKey);
+      if (!clerkResult.context) {
+        res.status(clerkResult.errorStatus ?? 401).json({
+          error: clerkResult.errorMessage ?? "Authentication failed",
+        });
         return;
       }
 
-      req.auth = {
-        tenantId: assertSafeId(rawTenantId, "tenantId"),
-        userId: assertSafeId(rawUserId, "userId"),
-        authProvider: "clerk",
-      };
+      req.auth = clerkResult.context;
       next();
     } catch (err) {
       res.status(401).json({
         error: "Authentication failed",
+        detail: err instanceof Error ? err.message : "Unauthorized",
+      });
+    }
+  };
+}
+
+export function createClerkOnlyAuthMiddleware(config: BackendConfig) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const token = extractBearerToken(req);
+
+      if (config.authMode === "dev") {
+        if (config.nodeEnv === "production") {
+          res.status(500).json({ error: "Dev auth mode is disallowed in production" });
+          return;
+        }
+        if (isDesktopAccessJwtCandidate(token)) {
+          res.status(401).json({ error: "Clerk JWT is required for desktop auth code exchange" });
+          return;
+        }
+        req.auth = parseDevBearerToken(token);
+        next();
+        return;
+      }
+
+      if (isDesktopAccessJwtCandidate(token)) {
+        res.status(401).json({ error: "Clerk JWT is required for desktop auth code exchange" });
+        return;
+      }
+
+      const clerkResult = await verifyClerkJwt(token, config.clerkSecretKey);
+      if (!clerkResult.context) {
+        res.status(clerkResult.errorStatus ?? 401).json({
+          error: clerkResult.errorMessage ?? "Authentication failed",
+        });
+        return;
+      }
+
+      req.auth = clerkResult.context;
+      next();
+    } catch (err) {
+      res.status(401).json({
+        error: "Clerk authentication failed",
         detail: err instanceof Error ? err.message : "Unauthorized",
       });
     }

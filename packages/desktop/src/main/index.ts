@@ -13,6 +13,7 @@ import {
   Tray,
 } from "electron";
 import { InterviewCardSchema, SubmitInterviewAnswersRequestSchema } from "@lawdie/shared";
+import { DesktopAuthManager, type DesktopAuthStatus } from "./authFlow.js";
 import { EncryptedTokenStore } from "./tokenStore.js";
 import { initAutoUpdater } from "./updater.js";
 
@@ -29,6 +30,13 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let currentActiveInterviewId: string | null = null;
 let tokenStore: EncryptedTokenStore | null = null;
+let authManager: DesktopAuthManager | null = null;
+
+function broadcastAuthStatus(status: DesktopAuthStatus): void {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("control:auth-changed", status);
+  }
+}
 
 // Preserve native ESM dynamic import when main is compiled under CommonJS
 const importGetWindows = new Function("return import('get-windows')") as () => Promise<
@@ -185,10 +193,46 @@ function setupSessionSecurity(): void {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle("app:get-config", () => ({
-    apiBaseUrl: process.env.LAWDIE_API_URL || "http://localhost:4310",
-    authToken: tokenStore?.load() ?? "",
-  }));
+  ipcMain.handle("app:get-config", () => {
+    if (!authManager) {
+      return { apiBaseUrl: "https://workflow.lawdie.ai", signedIn: false, user: null };
+    }
+    return authManager.getStatus();
+  });
+
+  ipcMain.handle("auth:get-access-token", async (_event, forceRefresh?: boolean) => {
+    if (!authManager) {
+      return { token: "", signedIn: false, user: null };
+    }
+    const token = await authManager.getAccessToken(Boolean(forceRefresh));
+    const status = authManager.getStatus();
+    return {
+      token,
+      signedIn: Boolean(token) && status.signedIn,
+      user: status.user,
+    };
+  });
+
+  ipcMain.handle("auth:sign-in", async () => {
+    if (!authManager) {
+      throw new Error("Auth manager not initialized");
+    }
+    const user = await authManager.signIn();
+    if (controlWindow) {
+      if (controlWindow.isMinimized()) controlWindow.restore();
+      controlWindow.show();
+      controlWindow.focus();
+    }
+    return { ok: true, user };
+  });
+
+  ipcMain.handle("auth:sign-out", async () => {
+    if (!authManager) {
+      return { ok: true };
+    }
+    await authManager.signOut();
+    return { ok: true };
+  });
 
   ipcMain.handle("capture:check-permission", () => {
     if (process.platform === "darwin") {
@@ -315,6 +359,11 @@ function setupTray(): void {
     {
       label: "Toggle Recording",
       click: () => {
+        if (!authManager?.getStatus().signedIn) {
+          controlWindow?.show();
+          controlWindow?.focus();
+          return;
+        }
         controlWindow?.webContents.send("control:toggle-recording");
       },
     },
@@ -345,6 +394,7 @@ if (gotLock) {
 
   app.whenReady().then(() => {
     tokenStore = new EncryptedTokenStore();
+    authManager = new DesktopAuthManager(tokenStore, broadcastAuthStatus);
     setupSessionSecurity();
     registerIpcHandlers();
     controlWindow = createControlWindow();
