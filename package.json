@@ -1,0 +1,25 @@
+{
+  "name": "lawdie-workflow-recorder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multi-tenant workflow screen recording desktop app with prompt-injection-hardened processing and AWS us-east-2 ABAC storage",
+  "workspaces": [
+    "packages/*",
+    "evals"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspace=@lawdie/shared && npm run typecheck --workspace=@lawdie/backend && npm run typecheck --workspace=@lawdie/desktop && npm run typecheck --workspace=@lawdie/evals",
+    "build": "npm run build --workspace=@lawdie/shared && npm run build --workspace=@lawdie/backend && npm run build --workspace=@lawdie/desktop",
+    "test": "vitest run",
+    "dev:backend": "npm run dev --workspace=@lawdie/backend",
+    "dev:desktop": "npm run dev --workspace=@lawdie/desktop",
+    "package:mac": "npm run build --workspace=@lawdie/shared && npm run package:mac --workspace=@lawdie/desktop",
+    "package:win": "npm run build --workspace=@lawdie/shared && npm run package:win --workspace=@lawdie/desktop",
+    "package:linux": "npm run build --workspace=@lawdie/shared && npm run package:linux --workspace=@lawdie/desktop"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

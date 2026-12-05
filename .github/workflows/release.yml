@@ -1,0 +1,113 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and attach installers to, e.g. v0.1.0"
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: mac
+            assets: |
+              release/*.dmg
+              release/*.zip
+              release/latest-mac.yml
+              release/*.blockmap
+          - os: windows-latest
+            target: win
+            assets: |
+              release/*.exe
+              release/latest.yml
+              release/*.blockmap
+          - os: ubuntu-latest
+            target: linux
+            assets: |
+              release/*.AppImage
+              release/latest-linux.yml
+    runs-on: ${{ matrix.os }}
+    env:
+      MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+      MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test -- --no-file-parallelism
+      - name: Load the macOS signing certificate
+        if: matrix.target == 'mac' && env.MAC_CERT_P12 != ''
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p ci "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p ci "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-keypartition-list -S apple-tool:,apple:,codesign: -s -k ci "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-certificate -c "Lawdie Workflow Capture Signing" -p "$KC" > "$RUNNER_TEMP/cert.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+          security find-identity -v -p codesigning "$KC" | grep "Lawdie Workflow Capture Signing"
+          echo "MAC_IDENTITY=Lawdie Workflow Capture Signing" >> "$GITHUB_ENV"
+      - run: npm run package:${{ matrix.target }} ${MAC_IDENTITY:+-- "-c.mac.identity=$MAC_IDENTITY"}
+        shell: bash
+      - name: Check the macOS signature
+        if: matrix.target == 'mac' && env.MAC_IDENTITY != ''
+        run: codesign -d -r- "release/mac-arm64/Lawdie Workflow Capture.app" 2>&1 | grep "certificate"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.target }}
+          path: ${{ matrix.assets }}
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: release
+      - name: Check every platform is ready
+        shell: bash
+        run: |
+          for name in \
+            Lawdie-Workflow-Capture-mac-arm64.dmg Lawdie-Workflow-Capture-mac-x64.dmg \
+            Lawdie-Workflow-Capture-mac-arm64.zip Lawdie-Workflow-Capture-mac-x64.zip \
+            Lawdie-Workflow-Capture-windows-setup.exe Lawdie-Workflow-Capture-linux.AppImage \
+            latest-mac.yml latest.yml latest-linux.yml; do
+            test -s "release/$name" || { echo "Missing release asset: $name"; exit 1; }
+          done
+          for manifest in latest-mac.yml latest.yml latest-linux.yml; do
+            grep -Fx "version: ${RELEASE_TAG#v}" "release/$manifest"
+          done
+      - name: Upload the complete release as a draft
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: release/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          generate_release_notes: true
+          draft: true
+      - name: Publish the complete release
+        run: gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest

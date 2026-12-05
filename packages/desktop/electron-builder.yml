@@ -1,0 +1,56 @@
+appId: co.lawdie.workflowcapture.desktop
+productName: Lawdie Workflow Capture
+electronVersion: 33.4.11
+copyright: Copyright © 2026 Lawdie. All rights reserved.
+directories:
+  output: ../../release
+  buildResources: build
+files:
+  - dist/**
+  - resources/**
+  - package.json
+publish:
+  provider: github
+  owner: lawdieinc
+  repo: lawdie-workflow-capture
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+asarUnpack:
+  - node_modules/get-windows/**
+mac:
+  artifactName: "Lawdie-Workflow-Capture-mac-${arch}.${ext}"
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  icon: build/icon.icns
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  identity: "-"
+  extendInfo:
+    NSAppTransportSecurity:
+      NSAllowsLocalNetworking: true
+    LSUIElement: false
+win:
+  artifactName: "Lawdie-Workflow-Capture-windows-setup.${ext}"
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.png
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: Lawdie Workflow Capture
+linux:
+  artifactName: "Lawdie-Workflow-Capture-linux.${ext}"
+  target: [AppImage]
+  icon: build/icon.png
+  category: Office

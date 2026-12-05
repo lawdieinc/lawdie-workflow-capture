@@ -1,0 +1,27 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-raw-captures-14d",
+      "Filter": {
+        "Prefix": "raw/"
+      },
+      "Status": "Enabled",
+      "Expiration": {
+        "Days": 14
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 7
+      }
+    },
+    {
+      "ID": "abort-incomplete-multipart-1d",
+      "Filter": {
+        "Prefix": ""
+      },
+      "Status": "Enabled",
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}
