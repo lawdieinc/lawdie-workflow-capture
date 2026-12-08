@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assertSafeId } from "@lawdie/shared";
 import express, { type Express } from "express";
 import { z } from "zod";
 import {
@@ -25,6 +26,7 @@ const CodeExchangeRequestSchema = z.object({
   state: z.string().min(16).max(128),
   code_challenge: z.string().min(43).max(128),
   redirect_uri: z.string().url(),
+  org_id: z.string().min(1).max(128).optional(),
 });
 
 const TokenRequestSchema = z.discriminatedUnion("grant_type", [
@@ -188,7 +190,10 @@ function renderDesktopAuthHtml(params: {
           if (orgId) {
             await window.Clerk.setActive({ organization: orgId });
           }
-          const token = await window.Clerk.session.getToken();
+          const token =
+            (await window.Clerk.session.getToken(
+              orgId ? { organizationId: orgId, skipCache: true } : { skipCache: true }
+            )) || (await window.Clerk.session.getToken({ skipCache: true }));
           if (!token) {
             throw new Error("Could not obtain a session token");
           }
@@ -201,7 +206,8 @@ function renderDesktopAuthHtml(params: {
             body: JSON.stringify({
               state: cfg.state,
               code_challenge: cfg.codeChallenge,
-              redirect_uri: cfg.redirectUri
+              redirect_uri: cfg.redirectUri,
+              org_id: orgId
             })
           });
           if (!res.ok) {
@@ -370,7 +376,7 @@ export function registerDesktopAuthRoutes({
   clerkVerifier,
 }: RegisterDesktopAuthRoutesOptions): void {
   const authMiddleware = createAuthMiddleware(config);
-  const clerkOnlyAuth = createClerkOnlyAuthMiddleware(config);
+  const clerkOnlyAuth = createClerkOnlyAuthMiddleware(config, { requireOrg: false });
 
   app.get("/", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -451,11 +457,24 @@ export function registerDesktopAuthRoutes({
       const state = validateState(parsed.data.state);
       const codeChallenge = validateCodeChallenge(parsed.data.code_challenge);
       const redirectUri = validateLoopbackRedirectUri(parsed.data.redirect_uri);
+      const requestedOrgId = parsed.data.org_id ? assertSafeId(parsed.data.org_id, "tenantId") : "";
 
-      const check = await clerkVerifier.verifyUserAndOrgMembership(
-        req.auth.userId,
-        req.auth.tenantId
-      );
+      if (req.auth.tenantId && requestedOrgId && req.auth.tenantId !== requestedOrgId) {
+        res.status(403).json({
+          error: "Requested organization does not match active token organization",
+        });
+        return;
+      }
+
+      const effectiveOrgId = req.auth.tenantId || requestedOrgId;
+      if (!effectiveOrgId) {
+        res.status(403).json({
+          error: "Active Lawdie organization membership is required",
+        });
+        return;
+      }
+
+      const check = await clerkVerifier.verifyUserAndOrgMembership(req.auth.userId, effectiveOrgId);
       if (!check.active || !check.user) {
         res.status(403).json({
           error:

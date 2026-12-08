@@ -40,9 +40,27 @@ function extractBearerToken(req: Request): string {
   return token;
 }
 
+export function extractClerkOrgId(verified: Record<string, unknown>): string {
+  if (typeof verified.org_id === "string" && verified.org_id) {
+    return verified.org_id;
+  }
+  const o = verified.o;
+  if (typeof o === "object" && o !== null) {
+    const nestedId = (o as Record<string, unknown>).id;
+    if (typeof nestedId === "string" && nestedId) {
+      return nestedId;
+    }
+  }
+  if (typeof verified.tenant_id === "string" && verified.tenant_id) {
+    return verified.tenant_id;
+  }
+  return "";
+}
+
 async function verifyClerkJwt(
   token: string,
-  clerkSecretKey: string
+  clerkSecretKey: string,
+  requireOrg = true
 ): Promise<{ context?: AuthenticatedContext; errorStatus?: number; errorMessage?: string }> {
   if (!clerkSecretKey) {
     return { errorStatus: 500, errorMessage: "CLERK_SECRET_KEY is not configured" };
@@ -53,13 +71,9 @@ async function verifyClerkJwt(
   });
 
   const rawUserId = verified.sub;
-  const rawTenantId =
-    (typeof verified.org_id === "string" && verified.org_id) ||
-    (typeof (verified as Record<string, unknown>).tenant_id === "string" &&
-      ((verified as Record<string, unknown>).tenant_id as string)) ||
-    "";
+  const rawTenantId = extractClerkOrgId(verified as Record<string, unknown>);
 
-  if (!rawUserId || !rawTenantId) {
+  if (!rawUserId || (requireOrg && !rawTenantId)) {
     return {
       errorStatus: 403,
       errorMessage: "JWT missing required tenant (org_id) or user (sub) claim",
@@ -68,7 +82,7 @@ async function verifyClerkJwt(
 
   return {
     context: {
-      tenantId: assertSafeId(rawTenantId, "tenantId"),
+      tenantId: rawTenantId ? assertSafeId(rawTenantId, "tenantId") : "",
       userId: assertSafeId(rawUserId, "userId"),
       authProvider: "clerk",
     },
@@ -130,7 +144,11 @@ export function createAuthMiddleware(config: BackendConfig) {
   };
 }
 
-export function createClerkOnlyAuthMiddleware(config: BackendConfig) {
+export function createClerkOnlyAuthMiddleware(
+  config: BackendConfig,
+  options: { requireOrg?: boolean } = {}
+) {
+  const requireOrg = options.requireOrg ?? true;
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       const token = extractBearerToken(req);
@@ -154,7 +172,7 @@ export function createClerkOnlyAuthMiddleware(config: BackendConfig) {
         return;
       }
 
-      const clerkResult = await verifyClerkJwt(token, config.clerkSecretKey);
+      const clerkResult = await verifyClerkJwt(token, config.clerkSecretKey, requireOrg);
       if (!clerkResult.context) {
         res.status(clerkResult.errorStatus ?? 401).json({
           error: clerkResult.errorMessage ?? "Authentication failed",

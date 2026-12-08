@@ -5,6 +5,7 @@ import type { Express, Request, Response } from "express";
 import { describe, expect, it } from "vitest";
 import {
   createApp,
+  extractClerkOrgId,
   InMemoryDesktopAuthStore,
   InMemoryStorageRepository,
   loadConfigFromEnv,
@@ -145,12 +146,37 @@ describe("Desktop PKCE Auth, Refresh Rotation & Revocation", () => {
     expect(loginPage.bodyText).toContain("pk_test_example");
     expect(loginPage.bodyText).toContain("forceRedirectUrl");
     expect(loginPage.bodyText).toContain("lawdie_desktop_auth_return");
+    expect(loginPage.bodyText).toContain("skipCache: true");
+    expect(loginPage.bodyText).toContain("org_id");
 
     const rootPage = await dispatch(app, "GET", "/");
     expect(rootPage.status).toBe(200);
     expect(rootPage.headers["x-frame-options"]).toBe("DENY");
     expect(rootPage.bodyText).toContain("lawdie_desktop_auth_return");
     expect(rootPage.bodyText).toContain("Sign in with Lawdie");
+
+    expect(extractClerkOrgId({ org_id: "org_1" })).toBe("org_1");
+    expect(extractClerkOrgId({ o: { id: "org_2" } })).toBe("org_2");
+    expect(extractClerkOrgId({ tenant_id: "org_3" })).toBe("org_3");
+    expect(extractClerkOrgId({ sub: "user_1" })).toBe("");
+
+    // Reject mismatched org_id between active token and body
+    const mismatchOrgReq = await dispatch(
+      app,
+      "POST",
+      "/api/auth/desktop/code",
+      {
+        Authorization: "Bearer dev:org_lawdie:user_alice",
+        "Content-Type": "application/json",
+      },
+      JSON.stringify({
+        state: pkce.state,
+        code_challenge: pkce.challenge,
+        redirect_uri: redirectUri,
+        org_id: "org_other",
+      })
+    );
+    expect(mismatchOrgReq.status).toBe(403);
 
     // 1. Issue auth code (and reject non-loopback redirect URI)
     const badCodeReq = await dispatch(
