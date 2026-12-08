@@ -32,11 +32,16 @@ let isQuitting = false;
 let currentActiveInterviewId: string | null = null;
 let tokenStore: EncryptedTokenStore | null = null;
 let authManager: DesktopAuthManager | null = null;
+let isRecordingActive = false;
+
+const POPUP_WIDTH = 420;
+const POPUP_HEIGHT = 480;
 
 function broadcastAuthStatus(status: DesktopAuthStatus): void {
   if (controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.webContents.send("control:auth-changed", status);
   }
+  rebuildTrayMenu();
 }
 
 // Preserve native ESM dynamic import when main is compiled under CommonJS
@@ -99,6 +104,8 @@ function createControlWindow(): BrowserWindow {
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
+      // Keep capture/poll timers running at full speed while hidden in the tray
+      backgroundThrottling: false,
     },
   });
 
@@ -147,8 +154,8 @@ function hideToTray(): void {
 function createPopupWindow(): BrowserWindow {
   const display = screen.getPrimaryDisplay();
   const workArea = display.workArea;
-  const width = 400;
-  const height = 410;
+  const width = POPUP_WIDTH;
+  const height = POPUP_HEIGHT;
   const x = Math.max(workArea.x + workArea.width - width - 20, workArea.x);
   const y = Math.max(workArea.y + workArea.height - height - 20, workArea.y);
 
@@ -317,8 +324,8 @@ function registerIpcHandlers(): void {
     const cursorPoint = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(cursorPoint);
     const workArea = display.workArea;
-    const width = 400;
-    const height = 410;
+    const width = POPUP_WIDTH;
+    const height = POPUP_HEIGHT;
     const x = Math.max(workArea.x + workArea.width - width - 20, workArea.x);
     const y = Math.max(workArea.y + workArea.height - height - 20, workArea.y);
     popupWindow.setBounds({ x, y, width, height });
@@ -388,41 +395,94 @@ function registerIpcHandlers(): void {
     controlWindow?.webContents.send("control:popup-skipped", { interviewId });
     return { ok: true };
   });
+
+  ipcMain.on("recorder:set-state", (_event, active: unknown) => {
+    isRecordingActive = Boolean(active);
+    rebuildTrayMenu();
+  });
+
+  ipcMain.handle("app:show-control-window", () => {
+    showControlWindow();
+    return { ok: true };
+  });
+}
+
+/**
+ * Starts/stops recording straight from the tray menu without forcing the
+ * control window to show (its renderer keeps running hidden).
+ */
+function triggerToggleRecordingFromTray(): void {
+  if (!authManager?.getStatus().signedIn) {
+    showControlWindow();
+    return;
+  }
+  if (!controlWindow || controlWindow.isDestroyed()) {
+    controlWindow = createControlWindow();
+  }
+  if (controlWindow.webContents.isLoading()) {
+    controlWindow.webContents.once("did-finish-load", () => {
+      controlWindow?.webContents.send("control:toggle-recording");
+    });
+  } else {
+    controlWindow.webContents.send("control:toggle-recording");
+  }
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const signedIn = Boolean(authManager?.getStatus().signedIn);
+
+  if (process.platform === "darwin") {
+    tray.setTitle(isRecordingActive ? " ●" : "");
+  }
+  tray.setToolTip(
+    isRecordingActive ? "Lawdie Workflow Capture — Recording" : "Lawdie Workflow Capture"
+  );
+
+  const quitItem: Electron.MenuItemConstructorOptions = {
+    label: "Quit",
+    click: () => {
+      isQuitting = true;
+      app.quit();
+    },
+  };
+
+  const template: Electron.MenuItemConstructorOptions[] = signedIn
+    ? [
+        {
+          label: isRecordingActive ? "Stop Recording" : "Start Recording",
+          click: () => triggerToggleRecordingFromTray(),
+        },
+        {
+          label: "Open Lawdie Workflow Capture",
+          click: () => showControlWindow(),
+        },
+        { type: "separator" },
+        quitItem,
+      ]
+    : [
+        {
+          label: "Sign in to Lawdie...",
+          click: () => showControlWindow(),
+        },
+        { type: "separator" },
+        quitItem,
+      ];
+
+  const contextMenu = Menu.buildFromTemplate(template);
+  tray.setContextMenu(contextMenu);
 }
 
 function setupTray(): void {
   tray = new Tray(createTrayIcon());
-  tray.setToolTip("Lawdie Workflow Capture");
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: "Open Lawdie Workflow Capture",
-      click: () => {
-        showControlWindow();
-      },
-    },
-    {
-      label: "Toggle Recording",
-      click: () => {
-        if (!authManager?.getStatus().signedIn) {
-          showControlWindow();
-          return;
-        }
-        controlWindow?.webContents.send("control:toggle-recording");
-      },
-    },
-    { type: "separator" },
-    {
-      label: "Quit",
-      click: () => {
-        isQuitting = true;
-        app.quit();
-      },
-    },
-  ]);
-  tray.setContextMenu(contextMenu);
-  tray.on("click", () => {
-    showControlWindow();
-  });
+  rebuildTrayMenu();
+  // On macOS, clicking the menu-bar icon opens the context menu (Start/Stop Recording)
+  // directly, so only non-mac platforms open the control window on click.
+  if (process.platform !== "darwin") {
+    tray.on("click", () => {
+      showControlWindow();
+    });
+  }
 }
 
 if (gotLock) {

@@ -56,6 +56,8 @@ export interface WorkflowRecorderBridge {
   ) => () => void;
   onPopupSkipped: (cb: (payload: { interviewId: string }) => void) => () => void;
   onToggleRecording: (cb: () => void) => () => void;
+  setRecordingState: (isRecording: boolean) => void;
+  showControlWindow: () => Promise<{ ok: boolean }>;
 }
 
 const bridge: WorkflowRecorderBridge = {
@@ -101,6 +103,10 @@ const bridge: WorkflowRecorderBridge = {
     ipcRenderer.on("control:toggle-recording", listener);
     return () => ipcRenderer.removeListener("control:toggle-recording", listener);
   },
+  setRecordingState: (isRecording) => {
+    ipcRenderer.send("recorder:set-state", Boolean(isRecording));
+  },
+  showControlWindow: () => ipcRenderer.invoke("app:show-control-window"),
 };
 
 contextBridge.exposeInMainWorld("workflowRecorder", bridge);

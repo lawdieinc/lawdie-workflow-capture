@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { InterviewCard } from "@lawdie/shared";
+import { GUARANTEED_CHECKIN_FINGERPRINT, type InterviewCard } from "@lawdie/shared";
 import lawdieMark from "./assets/lawdie-mark.png";
 
 export const PopupApp: React.FC = () => {
@@ -54,7 +54,11 @@ export const PopupApp: React.FC = () => {
         <div className="popup-header">
           <div className="popup-brand">
             <img className="popup-mark" src={lawdieMark} alt="Lawdie" />
-            <span className="eyebrow">Workflow Detected</span>
+            <span className="eyebrow">
+              {card.workflowFingerprint === GUARANTEED_CHECKIN_FINGERPRINT
+                ? "Workflow Check-In"
+                : "Workflow Detected"}
+            </span>
           </div>
           <button
             type="button"

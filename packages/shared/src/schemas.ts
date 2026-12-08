@@ -223,10 +223,61 @@ export interface SessionBudgetConfig {
 }
 
 export const DEFAULT_SESSION_BUDGETS: SessionBudgetConfig = {
-  minSecondsBeforeFirstInterview: 20,
-  cooldownMs: 120_000,
+  minSecondsBeforeFirstInterview: 10,
+  cooldownMs: 45_000,
   maxInterviewsPerSession: 5,
   maxQuestionsPerInterview: 3,
   interviewAutoExpireMs: 180_000,
-  minConfidence: 0.78,
+  minConfidence: 0.65,
 };
+
+/**
+ * Guaranteed check-in: a deterministic, server-authored interview emitted once
+ * per session after `minSecondsBeforeFirstInterview`, even if no frames have
+ * been processed yet. Its content is static (never LLM-generated).
+ */
+export const GUARANTEED_CHECKIN_FINGERPRINT = "session:checkin_10s";
+export const GUARANTEED_CHECKIN_TITLE = "Quick Workflow Check-In";
+export const GUARANTEED_CHECKIN_GOAL_QUESTION_ID = "q_workflow_goal";
+
+export const GUARANTEED_CHECKIN_QUESTIONS: readonly WorkflowQuestion[] = [
+  {
+    id: "q_workflow_goal",
+    prompt: "What task or workflow are you walking through?",
+    inputType: "short_text",
+    choices: [],
+  },
+  {
+    id: "q_workflow_frequency",
+    prompt: "How often do you do this?",
+    inputType: "single_choice",
+    choices: ["Multiple times a day", "Daily", "Weekly", "Occasionally"],
+  },
+  {
+    id: "q_workflow_trigger",
+    prompt: "What triggers this workflow?",
+    inputType: "single_choice",
+    choices: ["Client email or intake", "Matter / case update", "Scheduled / deadline", "Manual / ad-hoc"],
+  },
+];
+
+export function buildGuaranteedCheckInInterviewId(sessionId: string): string {
+  return `int_chk_${assertSafeId(sessionId, "sessionId")}`;
+}
+
+export function buildGuaranteedCheckInInterview(
+  sessionId: string,
+  createdAtMs: number,
+  detectedSteps: string[] = []
+): InterviewCard {
+  return InterviewCardSchema.parse({
+    interviewId: buildGuaranteedCheckInInterviewId(sessionId),
+    sessionId: assertSafeId(sessionId, "sessionId"),
+    workflowFingerprint: GUARANTEED_CHECKIN_FINGERPRINT,
+    workflowTitle: GUARANTEED_CHECKIN_TITLE,
+    detectedSteps: detectedSteps.slice(0, 10),
+    questions: GUARANTEED_CHECKIN_QUESTIONS.map((q) => ({ ...q, choices: [...q.choices] })),
+    createdAtMs,
+    status: "PENDING",
+  });
+}

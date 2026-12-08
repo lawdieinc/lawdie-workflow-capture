@@ -34,6 +34,8 @@ export interface SessionRecord {
   interviewsCreated: number;
   seenFingerprints: string[];
   lastInterviewTriggeredAtMs?: number;
+  /** Rolling, sanitized app/window transition labels (most recent last, max 8). */
+  recentActivity?: string[];
 }
 
 export interface AuditEventRecord {
@@ -127,6 +129,9 @@ export function toSessionRecord(item: Record<string, unknown>): SessionRecord {
     interviewsCreated: Number(item.interviewsCreated ?? 0),
     seenFingerprints: Array.isArray(item.seenFingerprints)
       ? item.seenFingerprints.map((v) => String(v))
+      : [],
+    recentActivity: Array.isArray(item.recentActivity)
+      ? item.recentActivity.map((v) => String(v)).slice(-8)
       : [],
   };
   if (typeof item.stoppedAtMs === "number") {

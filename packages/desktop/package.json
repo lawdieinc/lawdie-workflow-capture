@@ -1,7 +1,7 @@
 {
   "name": "@lawdie/desktop",
   "productName": "Lawdie Workflow Capture",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Local-first desktop workflow capture for Lawdie.",
   "author": "Lawdie",
   "license": "UNLICENSED",

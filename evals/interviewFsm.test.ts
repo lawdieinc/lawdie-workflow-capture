@@ -239,4 +239,58 @@ describe("Interview FSM invariants", () => {
       reason: "expired",
     });
   });
+
+  it("adopts server-returned budgets on SESSION_STARTED (e.g. 10s warmup, 45s cooldown)", () => {
+    // Client starts with stale/legacy budgets
+    let state = createInitialFsmState({
+      minSecondsBeforeFirstInterview: 20,
+      cooldownMs: 120_000,
+      minConfidence: 0.78,
+    });
+    state = transitionFsm(state, { type: "START_REQUESTED" }, 0).state;
+    state = transitionFsm(
+      state,
+      {
+        type: "SESSION_STARTED",
+        sessionId: "ses_1",
+        budgets: { minSecondsBeforeFirstInterview: 10, cooldownMs: 45_000 },
+      },
+      0
+    ).state;
+
+    expect(state.phase).toBe("RECORDING_WATCHING");
+    expect(state.budgets.minSecondsBeforeFirstInterview).toBe(10);
+    expect(state.budgets.cooldownMs).toBe(45_000);
+    // Fields absent from the override are preserved
+    expect(state.budgets.minConfidence).toBe(0.78);
+
+    // A detection at 10s is accepted immediately (server warmup, not the stale 20s)
+    const res = transitionFsm(
+      state,
+      { type: "WORKFLOW_DETECTED", interview: makeInterview("int_1", "fp_1", 10_000), confidence: 0.9 },
+      10_000
+    );
+    expect(res.state.phase).toBe("INTERVIEW_ACTIVE");
+
+    // Submitting starts the server-provided 45s cooldown
+    const done = transitionFsm(
+      res.state,
+      {
+        type: "SUBMIT_ANSWERS",
+        interviewId: "int_1",
+        answers: [{ questionId: "q1", answer: "Daily" }],
+      },
+      11_000
+    );
+    expect(done.state.phase).toBe("INTERVIEW_COOLDOWN");
+    expect(done.state.cooldownEndsAtMs).toBe(11_000 + 45_000);
+  });
+
+  it("keeps existing budgets when SESSION_STARTED carries no budgets", () => {
+    let state = createInitialFsmState({ minSecondsBeforeFirstInterview: 7, cooldownMs: 1_234 });
+    state = transitionFsm(state, { type: "START_REQUESTED" }, 0).state;
+    state = transitionFsm(state, { type: "SESSION_STARTED", sessionId: "ses_1" }, 0).state;
+    expect(state.budgets.minSecondsBeforeFirstInterview).toBe(7);
+    expect(state.budgets.cooldownMs).toBe(1_234);
+  });
 });

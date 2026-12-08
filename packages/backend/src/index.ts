@@ -8,6 +8,7 @@ export * from "./aws/storage.js";
 export * from "./pipeline/stage1Sanitizer.js";
 export * from "./pipeline/stage2Detector.js";
 export * from "./pipeline/stage3Pipeline.js";
+export { ensureGuaranteedCheckInInterview } from "./pipeline/guaranteedCheckIn.js";
 export * from "./routes/api.js";
 export * from "./routes/desktopAuthRoutes.js";
 export * from "./app.js";

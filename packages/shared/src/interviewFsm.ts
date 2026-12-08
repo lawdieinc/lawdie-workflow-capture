@@ -31,7 +31,7 @@ export interface FsmState {
 
 export type FsmEvent =
   | { type: "START_REQUESTED" }
-  | { type: "SESSION_STARTED"; sessionId: string }
+  | { type: "SESSION_STARTED"; sessionId: string; budgets?: Partial<SessionBudgetConfig> }
   | { type: "START_FAILED"; error: string }
   | { type: "WORKFLOW_DETECTED"; interview: InterviewCard; confidence: number }
   | { type: "SUBMIT_ANSWERS"; interviewId: string; answers: Array<{ questionId: string; answer: string }> }
@@ -141,6 +141,7 @@ export function transitionFsm(
           phase: "RECORDING_WATCHING",
           sessionId: event.sessionId,
           startedAtMs: nowMs,
+          budgets: event.budgets ? { ...state.budgets, ...event.budgets } : state.budgets,
         },
         effects: [],
       };

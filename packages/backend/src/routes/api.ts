@@ -7,15 +7,19 @@ import {
   buildRawObjectKey,
   DEFAULT_SESSION_BUDGETS,
   EXTENSION_FOR_CONTENT_TYPE,
+  GUARANTEED_CHECKIN_FINGERPRINT,
+  GUARANTEED_CHECKIN_GOAL_QUESTION_ID,
   InterviewCardSchema,
   PresignUploadRequestSchema,
   ProcessFrameRequestSchema,
   redactSensitiveText,
   StartSessionRequestSchema,
   SubmitInterviewAnswersRequestSchema,
+  type InterviewCard,
   type SessionBudgetConfig,
   type WorkflowRecord,
 } from "@lawdie/shared";
+import { ensureGuaranteedCheckInInterview } from "../pipeline/guaranteedCheckIn.js";
 import { createAuthMiddleware, type AuthenticatedRequest } from "../auth/middleware.js";
 import type { FrameJobPayload, StorageRepository } from "../aws/storage.js";
 import type { ClerkDirectoryVerifier } from "../auth/clerkVerifier.js";
@@ -130,6 +134,7 @@ export function createApp({
         framesProcessed: 0,
         interviewsCreated: 0,
         seenFingerprints: [],
+        recentActivity: [],
       });
 
       await storage.writeAuditEvent({
@@ -276,16 +281,28 @@ export function createApp({
         return;
       }
 
-      const pendingInterview =
-        session.status === "RECORDING"
-          ? await storage.getPendingInterview(auth.tenantId, sessionId)
-          : null;
+      let pendingInterview: InterviewCard | null = null;
+      let interviewsCreated = session.interviewsCreated;
+      if (session.status === "RECORDING") {
+        pendingInterview = await storage.getPendingInterview(auth.tenantId, sessionId);
+        if (!pendingInterview) {
+          // Zero-frame guarantee: emit the deterministic check-in once warmup elapses,
+          // even if no frames have been processed yet.
+          const checkIn = await ensureGuaranteedCheckInInterview(storage, session, Date.now(), budgets);
+          if (checkIn.interview) {
+            pendingInterview = checkIn.interview;
+            if (checkIn.created) {
+              interviewsCreated += 1;
+            }
+          }
+        }
+      }
 
       res.json({
         sessionId: session.sessionId,
         status: session.status,
         framesProcessed: session.framesProcessed,
-        interviewsCreated: session.interviewsCreated,
+        interviewsCreated,
         interview: pendingInterview ? InterviewCardSchema.parse(pendingInterview) : null,
       });
     } catch (err) {
@@ -345,13 +362,23 @@ export function createApp({
         const nowMs = Date.now();
         const workflowId = `wf_${interviewId}`;
         const promptMap = new Map(interview.questions.map((q) => [q.id, q.prompt]));
+        let workflowTitle = interview.workflowTitle;
+        if (interview.workflowFingerprint === GUARANTEED_CHECKIN_FINGERPRINT) {
+          // Auto-name the check-in workflow from the user's own (redacted) goal answer.
+          const goalAnswer = sanitizedAnswers.find(
+            (a) => a.questionId === GUARANTEED_CHECKIN_GOAL_QUESTION_ID
+          )?.answer;
+          if (goalAnswer && goalAnswer.trim().length > 0) {
+            workflowTitle = goalAnswer.trim().slice(0, 80);
+          }
+        }
         const workflow: WorkflowRecord = {
           workflowId,
           sessionId,
           tenantId: auth.tenantId,
           userId: auth.userId,
           fingerprint: interview.workflowFingerprint,
-          title: interview.workflowTitle,
+          title: workflowTitle,
           steps: interview.detectedSteps,
           qaPairs: sanitizedAnswers.map((a) => ({
             questionId: a.questionId,

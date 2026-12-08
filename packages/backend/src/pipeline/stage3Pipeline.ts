@@ -3,10 +3,12 @@ import {
   buildProcessedObjectKey,
   DEFAULT_SESSION_BUDGETS,
   evaluateDetectorOutput,
+  GUARANTEED_CHECKIN_FINGERPRINT,
   type InterviewCard,
   type SessionBudgetConfig,
 } from "@lawdie/shared";
 import type { FrameJobPayload, StorageRepository } from "../aws/storage.js";
+import { ensureGuaranteedCheckInInterview } from "./guaranteedCheckIn.js";
 import { runStage1Sanitizer } from "./stage1Sanitizer.js";
 import type { WorkflowDetector } from "./stage2Detector.js";
 
@@ -17,6 +19,23 @@ export interface PipelineOutcome {
   blockedByFirewall: boolean;
   blockReasons: string[];
   skippedReason?: string;
+}
+
+const RECORDER_APP_LABEL = /lawdie workflow capture/i;
+const MAX_RECENT_ACTIVITY = 8;
+
+/**
+ * Builds a compact, already-sanitized activity label from Stage 1 output.
+ * Returns "" for the recorder app itself or when there is nothing to record.
+ */
+function buildActivityLabel(sanitizedAppName: string, sanitizedWindowTitle: string): string {
+  const app = sanitizedAppName.trim();
+  const title = sanitizedWindowTitle.trim();
+  if (RECORDER_APP_LABEL.test(app) || RECORDER_APP_LABEL.test(title)) {
+    return "";
+  }
+  const label = app && title ? `${app} — ${title}` : app || title;
+  return label.slice(0, 120).trim();
 }
 
 export async function processFrameJob(
@@ -63,8 +82,15 @@ export async function processFrameJob(
   }
 
   const nextFramesCount = session.framesProcessed + 1;
+  const previousActivity = session.recentActivity ?? [];
+  const activityLabel = buildActivityLabel(stage1.sanitizedAppName, stage1.sanitizedWindowTitle);
+  const recentActivity =
+    activityLabel && activityLabel !== previousActivity[previousActivity.length - 1]
+      ? [...previousActivity, activityLabel].slice(-MAX_RECENT_ACTIVITY)
+      : previousActivity.slice(-MAX_RECENT_ACTIVITY);
   await storage.updateSession(job.tenantId, job.userId, job.sessionId, {
     framesProcessed: nextFramesCount,
+    recentActivity,
   });
 
   // Respect session warmup, budget, and cooldown before invoking LLM detector
@@ -114,6 +140,36 @@ export async function processFrameJob(
     };
   }
 
+  // Guaranteed check-in: the first interview of every session is the deterministic,
+  // server-authored check-in (never LLM output), so the user is always prompted once.
+  if (
+    session.interviewsCreated === 0 &&
+    !session.seenFingerprints.includes(GUARANTEED_CHECKIN_FINGERPRINT)
+  ) {
+    const checkIn = await ensureGuaranteedCheckInInterview(
+      storage,
+      { ...session, framesProcessed: nextFramesCount, recentActivity },
+      nowMs,
+      budgets
+    );
+    if (checkIn.created && checkIn.interview) {
+      return {
+        processed: true,
+        interviewCreated: true,
+        interviewId: checkIn.interview.interviewId,
+        blockedByFirewall: false,
+        blockReasons: [],
+      };
+    }
+    return {
+      processed: true,
+      interviewCreated: false,
+      blockedByFirewall: false,
+      blockReasons: [],
+      skippedReason: "Guaranteed check-in already active",
+    };
+  }
+
   // Stage 2: Zero-tool isolated Vertex Gemini workflow detection
   const rawCandidate = await detector.detect({
     sessionId: job.sessionId,
@@ -123,6 +179,7 @@ export async function processFrameJob(
     sanitizedWindowTitle: stage1.sanitizedWindowTitle,
     framesProcessed: nextFramesCount,
     seenFingerprints: session.seenFingerprints,
+    recentActivity,
   });
 
   // Stage 3: Deterministic prompt-injection & policy firewall

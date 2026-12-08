@@ -7,6 +7,7 @@ import {
   type FsmEvent,
   type FsmState,
   type InterviewCard,
+  type SessionBudgetConfig,
   type WorkflowRecord,
 } from "@lawdie/shared";
 import lawdieMark from "./assets/lawdie-mark.png";
@@ -52,6 +53,14 @@ export const ControlApp: React.FC = () => {
   const prevSampleRef = useRef<Uint8ClampedArray | null>(null);
   const uploadQueueRef = useRef<Promise<void>>(Promise.resolve());
   const cancelledRef = useRef<boolean>(false);
+  const lastWinKeyRef = useRef<string>("");
+  const lastFrameUploadedAtRef = useRef<number>(0);
+
+  // Timers read the latest privacy-pause value via ref (avoids stale closures).
+  const privacyPausedRef = useRef<boolean>(false);
+  useEffect(() => {
+    privacyPausedRef.current = privacyPaused;
+  }, [privacyPaused]);
 
   const apiFetch = useCallback(async (path: string, init: RequestInit = {}) => {
     const cfg = configRef.current;
@@ -156,6 +165,8 @@ export const ControlApp: React.FC = () => {
       streamRef.current = null;
     }
     prevSampleRef.current = null;
+    lastWinKeyRef.current = "";
+    lastFrameUploadedAtRef.current = 0;
   }, []);
 
   const runEffect = useCallback(
@@ -304,10 +315,10 @@ export const ControlApp: React.FC = () => {
               ? { width: settings.width, height: settings.height }
               : undefined,
         }),
-      })) as { sessionId: string };
+      })) as { sessionId: string; budgets?: Partial<SessionBudgetConfig> };
 
       const sessionId = started.sessionId;
-      dispatchEvent({ type: "SESSION_STARTED", sessionId });
+      dispatchEvent({ type: "SESSION_STARTED", sessionId, budgets: started.budgets });
       setStatusNote("Recording");
 
       const recorder = new MediaRecorder(stream, {
@@ -344,7 +355,7 @@ export const ControlApp: React.FC = () => {
 
       frameTimerRef.current = window.setInterval(() => {
         void (async () => {
-          if (cancelledRef.current || privacyPaused || !ctx) return;
+          if (cancelledRef.current || privacyPausedRef.current || !ctx) return;
           const activeWin = await window.workflowRecorder
             .getActiveWindow()
             .catch(() => ({ appName: "Desktop", title: "" }));
@@ -358,14 +369,20 @@ export const ControlApp: React.FC = () => {
           ctx.drawImage(video, 0, 0, targetW, targetH);
 
           const small = ctx.getImageData(0, 0, Math.min(64, targetW), Math.min(36, targetH)).data;
+          const winKey = `${activeWin.appName}\u0000${activeWin.title}`;
+          const windowChanged = winKey !== lastWinKeyRef.current;
+          const heartbeatDue = Date.now() - lastFrameUploadedAtRef.current >= 12_000;
           if (prevSampleRef.current && prevSampleRef.current.length === small.length) {
             let diff = 0;
             for (let i = 0; i < small.length; i += 16) {
               diff += Math.abs((small[i] ?? 0) - (prevSampleRef.current[i] ?? 0));
             }
-            if (diff < 200) return;
+            // Upload on visual change, app/window switch, or periodic heartbeat
+            if (diff < 80 && !windowChanged && !heartbeatDue) return;
           }
           prevSampleRef.current = new Uint8ClampedArray(small);
+          lastWinKeyRef.current = winKey;
+          lastFrameUploadedAtRef.current = Date.now();
 
           canvas.toBlob(
             (blob) => {
@@ -403,7 +420,7 @@ export const ControlApp: React.FC = () => {
       }, 4_000);
 
       pollTimerRef.current = window.setInterval(async () => {
-        if (cancelledRef.current) return;
+        if (cancelledRef.current || privacyPausedRef.current) return;
         try {
           const data = (await apiFetch(`/api/sessions/${sessionId}/poll`)) as {
             interview: InterviewCard | null;
@@ -418,7 +435,7 @@ export const ControlApp: React.FC = () => {
         } catch {
           // Ignore transient poll errors
         }
-      }, 3_000);
+      }, 2_000);
 
       tickTimerRef.current = window.setInterval(() => {
         dispatchEvent({ type: "TICK" });
@@ -431,8 +448,10 @@ export const ControlApp: React.FC = () => {
       const msg = err instanceof Error ? err.message : "Failed to start recording";
       dispatchEvent({ type: "START_FAILED", error: msg });
       setStatusNote(msg);
+      // Surface errors (e.g. missing permission) when recording was started from the hidden tray
+      void window.workflowRecorder.showControlWindow();
     }
-  }, [apiFetch, dispatchEvent, privacyPaused, stopMediaAndTimers, uploadToPresignedUrl]);
+  }, [apiFetch, dispatchEvent, stopMediaAndTimers, uploadToPresignedUrl]);
 
   const stopRecording = useCallback(() => {
     setStatusNote("Stopping...");
@@ -444,6 +463,11 @@ export const ControlApp: React.FC = () => {
     fsmState.phase === "RECORDING_WATCHING" ||
     fsmState.phase === "INTERVIEW_ACTIVE" ||
     fsmState.phase === "INTERVIEW_COOLDOWN";
+
+  // Keep the tray menu (Start/Stop Recording + recording indicator) in sync
+  useEffect(() => {
+    window.workflowRecorder.setRecordingState(isRecording);
+  }, [isRecording]);
 
   useEffect(() => {
     return window.workflowRecorder.onToggleRecording(() => {
