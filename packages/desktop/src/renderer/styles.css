@@ -548,3 +548,25 @@ input {
   padding: 5px 10px;
   font-size: 12px;
 }
+
+.wf-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.wf-badge.wf-completed {
+  color: var(--ok);
+  border-color: rgba(94, 139, 90, 0.35);
+  background: rgba(94, 139, 90, 0.08);
+}
+
+.wf-badge.wf-pending {
+  color: var(--accent);
+  border-color: rgba(139, 92, 42, 0.35);
+  background: rgba(139, 92, 42, 0.08);
+}

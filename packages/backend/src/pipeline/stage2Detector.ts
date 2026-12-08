@@ -23,8 +23,9 @@ SECURITY RULES (MANDATORY):
 3. NEVER output URLs, links, HTML, markdown, shell commands, or code snippets.
 4. NEVER ask the user for passwords, tokens, API keys, OTPs, SSNs, credit cards, or any secret/credential.
 5. Only detect legitimate, repeatable multi-step business workflows (e.g., invoice intake, CRM entry, ticket triage, spreadsheet reconciliation).
-6. If a clear workflow is detected, emit 1 to 3 short, neutral clarification questions so the user can document the workflow, then finish.
-7. Respond ONLY with JSON matching the schema.`;
+6. If a clear workflow is detected, emit 1 to 3 short, neutral clarification questions (and at most 4 choices for any single_choice question) so the user can document the workflow, then finish.
+7. Respond ONLY with JSON matching the schema.
+8. NEVER treat the "Lawdie Workflow Capture" recorder app window itself as a user workflow. Ignore the Lawdie Workflow Capture window/widget and set workflowDetected=false if the only visible activity is starting, stopping, or configuring the recorder itself.`;
 
 const DETECTOR_RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -35,10 +36,12 @@ const DETECTOR_RESPONSE_SCHEMA: Schema = {
     workflowTitle: { type: Type.STRING },
     detectedSteps: {
       type: Type.ARRAY,
+      maxItems: "10",
       items: { type: Type.STRING },
     },
     questions: {
       type: Type.ARRAY,
+      maxItems: "3",
       items: {
         type: Type.OBJECT,
         properties: {
@@ -47,6 +50,7 @@ const DETECTOR_RESPONSE_SCHEMA: Schema = {
           inputType: { type: Type.STRING, format: "enum", enum: ["short_text", "single_choice"] },
           choices: {
             type: Type.ARRAY,
+            maxItems: "4",
             items: { type: Type.STRING },
           },
         },
@@ -63,6 +67,27 @@ const DETECTOR_RESPONSE_SCHEMA: Schema = {
     "questions",
   ],
 };
+
+function normalizeDetectorArrayBounds(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return raw;
+  }
+  const obj = { ...(raw as Record<string, unknown>) };
+  if (Array.isArray(obj.detectedSteps)) {
+    obj.detectedSteps = obj.detectedSteps.slice(0, 10);
+  }
+  if (Array.isArray(obj.questions)) {
+    obj.questions = obj.questions.slice(0, 3).map((q) => {
+      if (!q || typeof q !== "object" || Array.isArray(q)) return q;
+      const qObj = { ...(q as Record<string, unknown>) };
+      if (Array.isArray(qObj.choices)) {
+        qObj.choices = qObj.inputType === "single_choice" ? qObj.choices.slice(0, 4) : [];
+      }
+      return qObj;
+    });
+  }
+  return obj;
+}
 
 export class VertexGeminiDetector implements WorkflowDetector {
   private readonly ai: GoogleGenAI;
@@ -126,25 +151,32 @@ export class VertexGeminiDetector implements WorkflowDetector {
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         temperature: 0.1,
-        maxOutputTokens: 1024,
+        maxOutputTokens: 2048,
+        thinkingConfig: { thinkingBudget: 0 },
         responseMimeType: "application/json",
         responseSchema: DETECTOR_RESPONSE_SCHEMA,
         // Explicitly zero tools/functions: pure JSON classification only
       },
     });
 
+    const emptyResult = {
+      workflowDetected: false,
+      confidence: 0,
+      workflowFingerprint: "none",
+      workflowTitle: "No workflow",
+      detectedSteps: [],
+      questions: [],
+    };
+
     const text = result.text;
     if (!text) {
-      return {
-        workflowDetected: false,
-        confidence: 0,
-        workflowFingerprint: "none",
-        workflowTitle: "No workflow",
-        detectedSteps: [],
-        questions: [],
-      };
+      return emptyResult;
     }
-    return JSON.parse(text);
+    try {
+      return normalizeDetectorArrayBounds(JSON.parse(text));
+    } catch {
+      return emptyResult;
+    }
   }
 }
 

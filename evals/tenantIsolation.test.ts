@@ -7,6 +7,8 @@ import {
   assertSafeId,
   buildRawObjectKey,
   DEFAULT_SESSION_BUDGETS,
+  InterviewCardSchema,
+  WorkflowRecordSchema,
 } from "@lawdie/shared";
 import {
   createApp,
@@ -14,6 +16,9 @@ import {
   loadConfigFromEnv,
   MockWorkflowDetector,
   processFrameJob,
+  toInterviewCard,
+  toSessionRecord,
+  toWorkflowRecord,
 } from "@lawdie/backend";
 
 interface DispatchResponse {
@@ -241,7 +246,7 @@ describe("Tenant Isolation & End-to-End API Flow", () => {
     expect(procJson.outcome.blockedByFirewall).toBe(false);
     expect(procJson.outcome.interviewCreated).toBe(true);
 
-    // 6. Poll returns the pending interview
+    // 6. Poll returns the pending interview and /api/workflows already lists it as PENDING
     const pollRes = await dispatch(app, "GET", `/api/sessions/${sessionId}/poll`, {
       Authorization: tenantAToken,
     });
@@ -250,6 +255,13 @@ describe("Tenant Isolation & End-to-End API Flow", () => {
       interview: { interviewId: string; questions: Array<{ id: string }> } | null;
     }>();
     expect(pollJson.interview?.interviewId).toBe(procJson.outcome.interviewId);
+    expect(() => InterviewCardSchema.parse(pollJson.interview)).not.toThrow();
+
+    const wfPendingRes = await dispatch(app, "GET", "/api/workflows", { Authorization: tenantAToken });
+    const pendingWorkflows = wfPendingRes.json<{ workflows: Array<{ interviewStatus: string }> }>().workflows;
+    expect(pendingWorkflows).toHaveLength(1);
+    expect(pendingWorkflows[0]?.interviewStatus).toBe("PENDING");
+    expect(() => WorkflowRecordSchema.parse(pendingWorkflows[0])).not.toThrow();
 
     // 7. Submit answers ("get questions, then done")
     const interviewId = pollJson.interview!.interviewId;
@@ -288,11 +300,83 @@ describe("Tenant Isolation & End-to-End API Flow", () => {
     expect(stop2.status).toBe(200);
     expect(stop2.json<{ idempotent: boolean }>().idempotent).toBe(true);
 
-    // 9. Tenant A sees workflow; Tenant B sees 0 workflows
+    // 9. Tenant A sees updated COMPLETED workflow; Tenant B sees 0 workflows
     const wfA = await dispatch(app, "GET", "/api/workflows", { Authorization: tenantAToken });
-    expect(wfA.json<{ workflows: Array<{ workflowId: string }> }>().workflows).toHaveLength(1);
+    const workflowsA = wfA.json<{
+      workflows: Array<{ workflowId: string; interviewStatus: string; qaPairs: unknown[] }>;
+    }>().workflows;
+    expect(workflowsA).toHaveLength(1);
+    expect(workflowsA[0]?.interviewStatus).toBe("COMPLETED");
+    expect(workflowsA[0]?.qaPairs).toHaveLength(3);
+    expect(() => WorkflowRecordSchema.parse(workflowsA[0])).not.toThrow();
 
     const wfB = await dispatch(app, "GET", "/api/workflows", { Authorization: tenantBToken });
     expect(wfB.json<{ workflows: Array<{ workflowId: string }> }>().workflows).toHaveLength(0);
+  });
+
+  it("strips DynamoDB internal attributes (PK, SK, entityType, updatedAtMs) to satisfy strict IPC schemas", () => {
+    const rawInterviewItem = {
+      PK: "TENANT#org_123",
+      SK: "SESSION#ses_123#INTERVIEW#int_123",
+      entityType: "INTERVIEW",
+      updatedAtMs: 1796693906718,
+      expiresAt: 1799999999,
+      interviewId: "int_123",
+      sessionId: "ses_123",
+      workflowFingerprint: "invoice_intake",
+      workflowTitle: "Invoice Intake",
+      detectedSteps: ["Open portal", "Approve invoice"],
+      questions: [
+        {
+          id: "q_1",
+          prompt: "How often is this run?",
+          inputType: "single_choice",
+          choices: ["Daily", "Weekly"],
+        },
+      ],
+      createdAtMs: 1796693725611,
+      status: "PENDING",
+    };
+
+    const card = toInterviewCard(rawInterviewItem);
+    expect(() => InterviewCardSchema.parse(card)).not.toThrow();
+    expect(card).not.toHaveProperty("PK");
+    expect(card).not.toHaveProperty("SK");
+    expect(card).not.toHaveProperty("entityType");
+    expect(card).not.toHaveProperty("updatedAtMs");
+
+    const session = toSessionRecord({
+      PK: "TENANT#org_123",
+      SK: "SESSION#ses_123",
+      entityType: "SESSION",
+      tenantId: "org_123",
+      userId: "user_1",
+      sessionId: "ses_123",
+      status: "RECORDING",
+      startedAtMs: 1796693700000,
+      framesProcessed: 4,
+      interviewsCreated: 1,
+      seenFingerprints: ["invoice_intake"],
+    });
+    expect(session).not.toHaveProperty("PK");
+    expect(session).not.toHaveProperty("entityType");
+
+    const wf = toWorkflowRecord({
+      PK: "TENANT#org_123",
+      SK: "WORKFLOW#wf_1",
+      entityType: "WORKFLOW",
+      workflowId: "wf_1",
+      sessionId: "ses_123",
+      tenantId: "org_123",
+      userId: "user_1",
+      fingerprint: "invoice_intake",
+      title: "Invoice Intake",
+      steps: ["Open portal"],
+      qaPairs: [{ questionId: "q_1", prompt: "Frequency?", answer: "Daily" }],
+      interviewStatus: "COMPLETED",
+      createdAtMs: 1796693725611,
+      updatedAtMs: 1796693750000,
+    });
+    expect(() => WorkflowRecordSchema.parse(wf)).not.toThrow();
   });
 });

@@ -214,6 +214,9 @@ export const ControlApp: React.FC = () => {
       for (const eff of result.effects) {
         void runEffect(eff).catch((err) => {
           console.error("FSM effect failed:", eff.type, err);
+          if (eff.type === "SHOW_POPUP") {
+            setStatusNote(err instanceof Error ? `Popup error: ${err.message}` : "Popup failed");
+          }
         });
       }
     },
@@ -532,7 +535,10 @@ export const ControlApp: React.FC = () => {
               <button
                 type="button"
                 className={tab === "workflows" ? "active" : ""}
-                onClick={() => setTab("workflows")}
+                onClick={() => {
+                  setTab("workflows");
+                  void fetchWorkflows();
+                }}
               >
                 Workflows{workflows.length > 0 ? ` (${workflows.length})` : ""}
               </button>
@@ -602,24 +608,41 @@ export const ControlApp: React.FC = () => {
                   </div>
                 ) : (
                   <div className="workflow-list">
-                    {workflows.map((wf) => (
-                      <div key={wf.workflowId} className="workflow-row">
-                        <div className="row between">
-                          <span className="strong">{wf.title}</span>
-                          <span className="tiny muted">{wf.qaPairs.length} answers</span>
-                        </div>
-                        {wf.qaPairs.length > 0 && (
-                          <div className="qa-list">
-                            {wf.qaPairs.map((qa) => (
-                              <div key={qa.questionId} className="tiny">
-                                <span className="muted">{qa.prompt}: </span>
-                                <span>{qa.answer}</span>
+                    {[...workflows]
+                      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+                      .map((wf) => {
+                        const statusLabel =
+                          wf.interviewStatus === "COMPLETED"
+                            ? "Saved"
+                            : wf.interviewStatus === "PENDING"
+                              ? "Needs answers"
+                              : "Skipped";
+                        return (
+                          <div key={wf.workflowId} className="workflow-row">
+                            <div className="row between">
+                              <span className="strong">{wf.title}</span>
+                              <span className={`wf-badge wf-${wf.interviewStatus.toLowerCase()}`}>
+                                {statusLabel}
+                              </span>
+                            </div>
+                            {wf.steps.length > 0 && (
+                              <div className="tiny muted">
+                                {wf.steps.slice(0, 3).join(" → ")}
                               </div>
-                            ))}
+                            )}
+                            {wf.qaPairs.length > 0 && (
+                              <div className="qa-list">
+                                {wf.qaPairs.map((qa) => (
+                                  <div key={qa.questionId} className="tiny">
+                                    <span className="muted">{qa.prompt}: </span>
+                                    <span>{qa.answer}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    ))}
+                        );
+                      })}
                   </div>
                 )}
               </section>

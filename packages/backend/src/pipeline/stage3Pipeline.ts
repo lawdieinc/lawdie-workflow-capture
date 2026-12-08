@@ -195,6 +195,20 @@ export async function processFrameJob(
     };
   }
 
+  await storage.putWorkflow({
+    workflowId: `wf_${interviewId}`,
+    sessionId: job.sessionId,
+    tenantId: job.tenantId,
+    userId: job.userId,
+    fingerprint: output.workflowFingerprint,
+    title: output.workflowTitle,
+    steps: output.detectedSteps,
+    qaPairs: [],
+    interviewStatus: "PENDING",
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  });
+
   const interviewProcessedKey = buildProcessedObjectKey(
     job.tenantId,
     job.userId,

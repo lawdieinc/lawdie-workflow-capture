@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -106,7 +107,7 @@ function createControlWindow(): BrowserWindow {
   win.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
-      win.hide();
+      hideToTray();
     }
   });
 
@@ -118,6 +119,29 @@ function createControlWindow(): BrowserWindow {
   }
 
   return win;
+}
+
+function showControlWindow(): void {
+  if (process.platform === "darwin") {
+    void app.dock?.show();
+  }
+  if (!controlWindow || controlWindow.isDestroyed()) {
+    controlWindow = createControlWindow();
+  }
+  if (controlWindow.isMinimized()) {
+    controlWindow.restore();
+  }
+  controlWindow.show();
+  controlWindow.focus();
+}
+
+function hideToTray(): void {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.hide();
+  }
+  if (process.platform === "darwin") {
+    app.dock?.hide();
+  }
 }
 
 function createPopupWindow(): BrowserWindow {
@@ -287,12 +311,33 @@ function registerIpcHandlers(): void {
     if (!parsed.success) {
       throw new Error("Rejected invalid interview card payload");
     }
-    if (!popupWindow) {
+    if (!popupWindow || popupWindow.isDestroyed()) {
       popupWindow = createPopupWindow();
     }
+    const cursorPoint = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursorPoint);
+    const workArea = display.workArea;
+    const width = 400;
+    const height = 410;
+    const x = Math.max(workArea.x + workArea.width - width - 20, workArea.x);
+    const y = Math.max(workArea.y + workArea.height - height - 20, workArea.y);
+    popupWindow.setBounds({ x, y, width, height });
+    popupWindow.setAlwaysOnTop(true, "floating");
+    popupWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
     currentActiveInterviewId = parsed.data.interviewId;
-    popupWindow.webContents.send("popup:set-interview", parsed.data);
-    popupWindow.showInactive();
+    const deliver = () => {
+      if (!popupWindow || popupWindow.isDestroyed()) return;
+      popupWindow.webContents.send("popup:set-interview", parsed.data);
+      popupWindow.showInactive();
+      popupWindow.moveTop();
+    };
+
+    if (popupWindow.webContents.isLoading()) {
+      popupWindow.webContents.once("did-finish-load", deliver);
+    } else {
+      deliver();
+    }
     return { ok: true };
   });
 
@@ -352,16 +397,14 @@ function setupTray(): void {
     {
       label: "Open Lawdie Workflow Capture",
       click: () => {
-        controlWindow?.show();
-        controlWindow?.focus();
+        showControlWindow();
       },
     },
     {
       label: "Toggle Recording",
       click: () => {
         if (!authManager?.getStatus().signedIn) {
-          controlWindow?.show();
-          controlWindow?.focus();
+          showControlWindow();
           return;
         }
         controlWindow?.webContents.send("control:toggle-recording");
@@ -378,19 +421,21 @@ function setupTray(): void {
   ]);
   tray.setContextMenu(contextMenu);
   tray.on("click", () => {
-    controlWindow?.show();
-    controlWindow?.focus();
+    showControlWindow();
   });
 }
 
 if (gotLock) {
   app.on("second-instance", () => {
-    if (controlWindow) {
-      if (controlWindow.isMinimized()) controlWindow.restore();
-      controlWindow.show();
-      controlWindow.focus();
-    }
+    showControlWindow();
   });
+
+  for (const sig of ["SIGTERM", "SIGINT"] as const) {
+    process.on(sig, () => {
+      isQuitting = true;
+      app.quit();
+    });
+  }
 
   app.whenReady().then(() => {
     tokenStore = new EncryptedTokenStore();
@@ -400,22 +445,48 @@ if (gotLock) {
     controlWindow = createControlWindow();
     popupWindow = createPopupWindow();
     setupTray();
-    controlWindow.show();
-    controlWindow.focus();
-    initAutoUpdater();
+
+    if (app.isPackaged && (process.platform === "darwin" || process.platform === "win32")) {
+      try {
+        const login = app.getLoginItemSettings();
+        if (!login.openAtLogin) {
+          app.setLoginItemSettings({ openAtLogin: true, openAsHidden: true });
+        }
+      } catch {
+        // Ignore login item permission failures in restricted environments
+      }
+    }
+
+    const wasOpenedHidden =
+      process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAsHidden;
+    if (wasOpenedHidden) {
+      hideToTray();
+    } else {
+      showControlWindow();
+    }
+
+    initAutoUpdater(() => {
+      isQuitting = true;
+    });
+
+    powerMonitor.on("shutdown", () => {
+      isQuitting = true;
+      app.quit();
+    });
 
     app.on("activate", () => {
-      controlWindow?.show();
+      showControlWindow();
     });
   });
 }
 
-app.on("before-quit", () => {
-  isQuitting = true;
+app.on("before-quit", (event) => {
+  if (!isQuitting) {
+    event.preventDefault();
+    hideToTray();
+  }
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
+  // Keep running in the menu bar / tray when windows are closed
 });

@@ -12,6 +12,8 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
   assertSafeId,
+  InterviewCardSchema,
+  WorkflowRecordSchema,
   type AllowedContentType,
   type InterviewCard,
   type InterviewStatus,
@@ -114,6 +116,71 @@ function workflowSk(workflowId: string): string {
   return `WORKFLOW#${assertSafeId(workflowId, "workflowId")}`;
 }
 
+export function toSessionRecord(item: Record<string, unknown>): SessionRecord {
+  const rec: SessionRecord = {
+    tenantId: String(item.tenantId),
+    userId: String(item.userId),
+    sessionId: String(item.sessionId),
+    status: item.status as SessionStatus,
+    startedAtMs: Number(item.startedAtMs),
+    framesProcessed: Number(item.framesProcessed ?? 0),
+    interviewsCreated: Number(item.interviewsCreated ?? 0),
+    seenFingerprints: Array.isArray(item.seenFingerprints)
+      ? item.seenFingerprints.map((v) => String(v))
+      : [],
+  };
+  if (typeof item.stoppedAtMs === "number") {
+    rec.stoppedAtMs = item.stoppedAtMs;
+  }
+  if (typeof item.lastInterviewTriggeredAtMs === "number") {
+    rec.lastInterviewTriggeredAtMs = item.lastInterviewTriggeredAtMs;
+  }
+  return rec;
+}
+
+export function toInterviewCard(item: Record<string, unknown>): InterviewCard {
+  return InterviewCardSchema.parse({
+    interviewId: item.interviewId,
+    sessionId: item.sessionId,
+    workflowFingerprint: item.workflowFingerprint,
+    workflowTitle: item.workflowTitle,
+    detectedSteps: item.detectedSteps,
+    questions: item.questions,
+    createdAtMs: item.createdAtMs,
+    status: item.status,
+  });
+}
+
+export function toWorkflowRecord(item: Record<string, unknown>): WorkflowRecord {
+  return WorkflowRecordSchema.parse({
+    workflowId: item.workflowId,
+    sessionId: item.sessionId,
+    tenantId: item.tenantId,
+    userId: item.userId,
+    fingerprint: item.fingerprint,
+    title: item.title,
+    steps: item.steps,
+    qaPairs: item.qaPairs,
+    interviewStatus: item.interviewStatus,
+    createdAtMs: item.createdAtMs,
+    updatedAtMs: item.updatedAtMs,
+  });
+}
+
+export function toAuditEventRecord(item: Record<string, unknown>): AuditEventRecord {
+  return {
+    tenantId: String(item.tenantId),
+    userId: String(item.userId),
+    sessionId: String(item.sessionId),
+    eventType: String(item.eventType),
+    detail:
+      item.detail && typeof item.detail === "object" && !Array.isArray(item.detail)
+        ? (item.detail as Record<string, unknown>)
+        : {},
+    createdAtMs: Number(item.createdAtMs),
+  };
+}
+
 export class AwsStorageRepository implements StorageRepository {
   constructor(
     private readonly config: BackendConfig,
@@ -167,7 +234,7 @@ export class AwsStorageRepository implements StorageRepository {
         Key: { PK: tenantPk(tenantId), SK: sessionSk(sessionId) },
       })
     );
-    return (resp.Item as SessionRecord | undefined) ?? null;
+    return resp.Item ? toSessionRecord(resp.Item as Record<string, unknown>) : null;
   }
 
   async updateSession(
@@ -333,7 +400,7 @@ export class AwsStorageRepository implements StorageRepository {
         },
       })
     );
-    return (resp.Item as InterviewCard | undefined) ?? null;
+    return resp.Item ? toInterviewCard(resp.Item as Record<string, unknown>) : null;
   }
 
   async getPendingInterview(tenantId: string, sessionId: string): Promise<InterviewCard | null> {
@@ -348,8 +415,10 @@ export class AwsStorageRepository implements StorageRepository {
         },
       })
     );
-    const items = (resp.Items ?? []) as InterviewCard[];
-    return items.find((item) => item.status === "PENDING") ?? null;
+    const pending = (resp.Items ?? []).find(
+      (item) => (item as { status?: unknown }).status === "PENDING"
+    );
+    return pending ? toInterviewCard(pending as Record<string, unknown>) : null;
   }
 
   async updateInterviewStatus(
@@ -377,7 +446,7 @@ export class AwsStorageRepository implements StorageRepository {
         ReturnValues: "ALL_NEW",
       })
     );
-    return (resp.Attributes as InterviewCard | undefined) ?? null;
+    return resp.Attributes ? toInterviewCard(resp.Attributes as Record<string, unknown>) : null;
   }
 
   async cancelPendingInterviews(tenantId: string, sessionId: string): Promise<void> {
@@ -414,7 +483,7 @@ export class AwsStorageRepository implements StorageRepository {
         },
       })
     );
-    return (resp.Items ?? []) as WorkflowRecord[];
+    return (resp.Items ?? []).map((item) => toWorkflowRecord(item as Record<string, unknown>));
   }
 
   async writeAuditEvent(event: AuditEventRecord): Promise<void> {
@@ -445,7 +514,9 @@ export class AwsStorageRepository implements StorageRepository {
         },
       })
     );
-    return ((resp.Items ?? []) as AuditEventRecord[]).filter((e) => e.sessionId === sessionId);
+    return (resp.Items ?? [])
+      .map((item) => toAuditEventRecord(item as Record<string, unknown>))
+      .filter((e) => e.sessionId === sessionId);
   }
 }
 

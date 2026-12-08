@@ -7,6 +7,7 @@ import {
   buildRawObjectKey,
   DEFAULT_SESSION_BUDGETS,
   EXTENSION_FOR_CONTENT_TYPE,
+  InterviewCardSchema,
   PresignUploadRequestSchema,
   ProcessFrameRequestSchema,
   redactSensitiveText,
@@ -285,7 +286,7 @@ export function createApp({
         status: session.status,
         framesProcessed: session.framesProcessed,
         interviewsCreated: session.interviewsCreated,
-        interview: pendingInterview,
+        interview: pendingInterview ? InterviewCardSchema.parse(pendingInterview) : null,
       });
     } catch (err) {
       res.status(400).json({
@@ -418,6 +419,19 @@ export function createApp({
         }
 
         await storage.updateInterviewStatus(auth.tenantId, sessionId, interviewId, reason);
+        await storage.putWorkflow({
+          workflowId: `wf_${interviewId}`,
+          sessionId,
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          fingerprint: interview.workflowFingerprint,
+          title: interview.workflowTitle,
+          steps: interview.detectedSteps,
+          qaPairs: [],
+          interviewStatus: reason,
+          createdAtMs: interview.createdAtMs,
+          updatedAtMs: Date.now(),
+        });
         res.json({ ok: true, idempotent: false, status: reason });
       } catch (err) {
         res.status(400).json({
