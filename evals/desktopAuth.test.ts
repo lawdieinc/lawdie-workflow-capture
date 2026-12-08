@@ -143,6 +143,14 @@ describe("Desktop PKCE Auth, Refresh Rotation & Revocation", () => {
     expect(loginPage.status).toBe(200);
     expect(loginPage.headers["x-frame-options"]).toBe("DENY");
     expect(loginPage.bodyText).toContain("pk_test_example");
+    expect(loginPage.bodyText).toContain("forceRedirectUrl");
+    expect(loginPage.bodyText).toContain("lawdie_desktop_auth_return");
+
+    const rootPage = await dispatch(app, "GET", "/");
+    expect(rootPage.status).toBe(200);
+    expect(rootPage.headers["x-frame-options"]).toBe("DENY");
+    expect(rootPage.bodyText).toContain("lawdie_desktop_auth_return");
+    expect(rootPage.bodyText).toContain("Sign in with Lawdie");
 
     // 1. Issue auth code (and reject non-loopback redirect URI)
     const badCodeReq = await dispatch(

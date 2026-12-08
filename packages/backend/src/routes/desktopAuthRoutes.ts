@@ -150,7 +150,14 @@ function renderDesktopAuthHtml(params: {
       const noOrgEl = document.getElementById("no-org-box");
 
       let exchangeInFlight = false;
+      let handlingUser = false;
       let signInMounted = false;
+      const RETURN_KEY = "lawdie_desktop_auth_return";
+      const returnUrl = window.location.origin + window.location.pathname + window.location.search;
+
+      try {
+        sessionStorage.setItem(RETURN_KEY, JSON.stringify({ url: returnUrl, ts: Date.now() }));
+      } catch {}
 
       function setStatus(text, visible = true) {
         statusEl.textContent = text;
@@ -158,11 +165,13 @@ function renderDesktopAuthHtml(params: {
       }
 
       async function switchAccount() {
+        handlingUser = false;
+        exchangeInFlight = false;
         setStatus("Signing out…", true);
         orgPickerEl.classList.add("hidden");
         noOrgEl.classList.add("hidden");
         await window.Clerk.signOut();
-        window.location.reload();
+        window.location.replace(returnUrl);
       }
 
       document.getElementById("switch-account-btn").addEventListener("click", switchAccount);
@@ -201,53 +210,69 @@ function renderDesktopAuthHtml(params: {
           }
           const data = await res.json();
           setStatus("Signed in! Returning to Lawdie Workflow Capture…", true);
+          try {
+            sessionStorage.removeItem(RETURN_KEY);
+          } catch {}
           const target = cfg.redirectUri + "?code=" + encodeURIComponent(data.code) + "&state=" + encodeURIComponent(cfg.state);
           window.location.assign(target);
         } catch (err) {
           exchangeInFlight = false;
+          handlingUser = false;
           setStatus(err && err.message ? err.message : "Authentication failed", true);
         }
       }
 
       async function handleSignedInUser() {
-        signInEl.classList.add("hidden");
-        setStatus("Checking organization membership…", true);
-        const res = await window.Clerk.user.getOrganizationMemberships();
-        const memberships = (res && res.data) || [];
-        if (memberships.length === 0) {
+        if (handlingUser || exchangeInFlight) return;
+        handlingUser = true;
+        try {
+          signInEl.classList.add("hidden");
+          setStatus("Checking organization membership…", true);
+          const res = await window.Clerk.user.getOrganizationMemberships();
+          const memberships = (res && res.data) || [];
+          if (memberships.length === 0) {
+            setStatus("", false);
+            titleEl.textContent = "Organization required";
+            subEl.textContent = "A Lawdie organization is required to use Workflow Capture.";
+            noOrgEl.classList.remove("hidden");
+            return;
+          }
+          if (memberships.length === 1) {
+            await completeExchange(memberships[0].organization.id);
+            return;
+          }
           setStatus("", false);
-          titleEl.textContent = "Organization required";
-          subEl.textContent = "A Lawdie organization is required to use Workflow Capture.";
-          noOrgEl.classList.remove("hidden");
-          return;
+          titleEl.textContent = "Choose organization";
+          subEl.textContent = "Select the Lawdie workspace to record workflows into.";
+          orgListEl.innerHTML = "";
+          for (const m of memberships) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "org-btn";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = m.organization.name || m.organization.id;
+            const arrow = document.createElement("span");
+            arrow.textContent = "→";
+            btn.appendChild(nameSpan);
+            btn.appendChild(arrow);
+            btn.addEventListener("click", () => completeExchange(m.organization.id));
+            orgListEl.appendChild(btn);
+          }
+          orgPickerEl.classList.remove("hidden");
+        } catch (err) {
+          handlingUser = false;
+          setStatus(err && err.message ? err.message : "Failed to load organization memberships", true);
         }
-        if (memberships.length === 1) {
-          await completeExchange(memberships[0].organization.id);
-          return;
-        }
-        setStatus("", false);
-        titleEl.textContent = "Choose organization";
-        subEl.textContent = "Select the Lawdie workspace to record workflows into.";
-        orgListEl.innerHTML = "";
-        for (const m of memberships) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "org-btn";
-          const nameSpan = document.createElement("span");
-          nameSpan.textContent = m.organization.name || m.organization.id;
-          const arrow = document.createElement("span");
-          arrow.textContent = "→";
-          btn.appendChild(nameSpan);
-          btn.appendChild(arrow);
-          btn.addEventListener("click", () => completeExchange(m.organization.id));
-          orgListEl.appendChild(btn);
-        }
-        orgPickerEl.classList.remove("hidden");
       }
 
       async function init() {
         try {
-          await window.Clerk.load();
+          await window.Clerk.load({
+            signInForceRedirectUrl: returnUrl,
+            signInFallbackRedirectUrl: returnUrl,
+            signUpForceRedirectUrl: returnUrl,
+            signUpFallbackRedirectUrl: returnUrl
+          });
           if (window.Clerk.user) {
             await handleSignedInUser();
             return;
@@ -256,10 +281,16 @@ function renderDesktopAuthHtml(params: {
           signInEl.classList.remove("hidden");
           if (!signInMounted) {
             signInMounted = true;
-            window.Clerk.mountSignIn(signInEl, { routing: "hash" });
+            window.Clerk.mountSignIn(signInEl, {
+              routing: "hash",
+              forceRedirectUrl: returnUrl,
+              fallbackRedirectUrl: returnUrl,
+              signUpForceRedirectUrl: returnUrl,
+              signUpFallbackRedirectUrl: returnUrl
+            });
           }
           window.Clerk.addListener((resources) => {
-            if (resources && resources.user && !exchangeInFlight) {
+            if (resources && resources.user && !handlingUser && !exchangeInFlight) {
               void handleSignedInUser();
             }
           });
@@ -281,6 +312,50 @@ function renderDesktopAuthHtml(params: {
 </html>`;
 }
 
+function renderRootRecoveryHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lawdie Workflow Capture</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #F9F6F2; color: #3D3731; margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    .card { max-width: 420px; width: 100%; background: #FFF; border: 1px solid #D8D1C7; border-radius: 16px; padding: 28px; box-shadow: 0 16px 40px rgba(61,55,49,0.08); }
+    .brand { font-family: Georgia, serif; font-size: 13px; letter-spacing: 0.14em; text-transform: uppercase; color: #8B5C2A; margin-bottom: 6px; font-weight: 600; }
+    h1 { font-family: Georgia, serif; font-size: 22px; margin: 0 0 8px; font-weight: 600; }
+    p { margin: 0; line-height: 1.5; color: #7C7366; font-size: 14px; }
+  </style>
+  <script>
+    (function () {
+      try {
+        var raw = sessionStorage.getItem("lawdie_desktop_auth_return");
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (
+            parsed &&
+            typeof parsed.url === "string" &&
+            typeof parsed.ts === "number" &&
+            Date.now() - parsed.ts <= 10 * 60 * 1000 &&
+            parsed.url.startsWith(window.location.origin + "/auth/desktop?")
+          ) {
+            window.location.replace(parsed.url);
+          }
+        }
+      } catch {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">Lawdie</div>
+    <h1>Lawdie Workflow Capture</h1>
+    <p>Open the desktop app and click <strong>Sign in with Lawdie</strong>.</p>
+  </div>
+</body>
+</html>`;
+}
+
 export interface RegisterDesktopAuthRoutesOptions {
   app: Express;
   config: BackendConfig;
@@ -296,6 +371,17 @@ export function registerDesktopAuthRoutes({
 }: RegisterDesktopAuthRoutesOptions): void {
   const authMiddleware = createAuthMiddleware(config);
   const clerkOnlyAuth = createClerkOnlyAuthMiddleware(config);
+
+  app.get("/", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+    );
+    res.status(200).type("html").send(renderRootRecoveryHtml());
+  });
 
   app.get("/auth/desktop", (req, res) => {
     try {
